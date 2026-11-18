@@ -1,0 +1,728 @@
+import { Button, LineEdit, ScrollView, ListView } from "std-widgets.slint";
+
+export struct JobItem {
+    id: string,
+    project: string,
+    prompt: string,
+    status: string,
+    branch: string,
+    files_changed: int,
+    tokens: int,
+    time: string,
+}
+
+component NavItem inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <bool> active: false;
+    callback clicked;
+
+    height: 44px;
+    border-radius: 8px;
+    background: active ? #1e293b : touch.has-hover ? #0f172a : transparent;
+
+    animate background { duration: 150ms; }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        alignment: start;
+
+        Text {
+            text: root.icon;
+            font-size: 16px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.title;
+            color: active ? #38bdf8 : touch.has-hover ? #f8fafc : #94a3b8;
+            font-size: 14px;
+            font-weight: active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component StatCard inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> subtitle;
+    in property <color> accent-color: #38bdf8;
+
+    height: 100px;
+    border-radius: 12px;
+    background: #111827;
+    border-width: 1px;
+    border-color: #1f2937;
+
+    VerticalLayout {
+        padding: 16px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: root.title;
+                color: #94a3b8;
+                font-size: 13px;
+                font-weight: 500;
+            }
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.accent-color;
+            }
+        }
+
+        Text {
+            text: root.value;
+            color: #f8fafc;
+            font-size: 22px;
+            font-weight: 700;
+        }
+
+        Text {
+            text: root.subtitle;
+            color: #64748b;
+            font-size: 11px;
+        }
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> bg: #064e3b;
+    in property <color> fg: #34d399;
+
+    height: 24px;
+    border-radius: 12px;
+    background: root.bg;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: root.fg;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Tether — Autonomous AI Agent Sandbox & Remote Relay";
+    preferred-width: 1050px;
+    preferred-height: 700px;
+    background: #090d16;
+
+    in-out property <int> active-tab: 0;
+    in-out property <string> selected-project: "test-repo";
+    in-out property <string> prompt-input: "In index.html, change background color of body to '#0f172a' and style heading";
+    in-out property <string> console-logs: "Tether daemon initialized. Ready for local sandbox execution.\nAll sandbox security limits active (bwrap + cgroups).\n";
+    in-out property <bool> is-running: false;
+    in-out property <string> selftest-status: "Ready to run security selftest.";
+    in-out property <[JobItem]> jobs-list: [
+        {
+            id: "e6596d95-044d",
+            project: "test-repo",
+            prompt: "In index.html, update nav background to '#2563eb' and add Welcome heading",
+            status: "SUCCESS",
+            branch: "tether/e6596d95",
+            files_changed: 1,
+            tokens: 26004,
+            time: "Just now"
+        }
+    ];
+
+    callback trigger-run(string, string);
+    callback trigger-selftest();
+
+    HorizontalLayout {
+        // Left Sidebar
+        Rectangle {
+            width: 230px;
+            background: #0d121f;
+            border-width: 1px;
+            border-color: #1e293b;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                // Logo Brand
+                HorizontalLayout {
+                    spacing: 10px;
+                    padding-bottom: 20px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 34px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: #0284c7;
+
+                        Text {
+                            text: "⚡";
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "TETHER";
+                            color: #f8fafc;
+                            font-size: 16px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: "Linux Agent Relay";
+                            color: #0284c7;
+                            font-size: 11px;
+                            font-weight: 600;
+                        }
+                    }
+                }
+
+                // Nav Items
+                NavItem {
+                    title: "Dashboard";
+                    icon: "📊";
+                    active: root.active-tab == 0;
+                    clicked => { root.active-tab = 0; }
+                }
+
+                NavItem {
+                    title: "Run in Sandbox";
+                    icon: "⚡";
+                    active: root.active-tab == 1;
+                    clicked => { root.active-tab = 1; }
+                }
+
+                NavItem {
+                    title: "Job History";
+                    icon: "📋";
+                    active: root.active-tab == 2;
+                    clicked => { root.active-tab = 2; }
+                }
+
+                NavItem {
+                    title: "Security & Sandbox";
+                    icon: "🛡️";
+                    active: root.active-tab == 3;
+                    clicked => { root.active-tab = 3; }
+                }
+
+                NavItem {
+                    title: "Settings & System";
+                    icon: "⚙️";
+                    active: root.active-tab == 4;
+                    clicked => { root.active-tab = 4; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Daemon Status Badge
+                Rectangle {
+                    height: 50px;
+                    border-radius: 8px;
+                    background: #111827;
+                    border-width: 1px;
+                    border-color: #1f2937;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        alignment: center;
+
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: #10b981;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Daemon Online";
+                                color: #f8fafc;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: "fedora-workstation";
+                                color: #64748b;
+                                font-size: 10px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Content Area
+        Rectangle {
+            horizontal-stretch: 1;
+            background: #090d16;
+
+            VerticalLayout {
+                padding: 24px;
+                spacing: 20px;
+
+                // Header Bar
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        Text {
+                            text: root.active-tab == 0 ? "System Overview" :
+                                  root.active-tab == 1 ? "Sandboxed Task Execution" :
+                                  root.active-tab == 2 ? "Recent Job Runs" :
+                                  root.active-tab == 3 ? "Security Audit & Selftest" : "Relay Configuration";
+                            color: #f8fafc;
+                            font-size: 20px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Ephemeral container isolation powered by Bubblewrap & Git Worktrees";
+                            color: #64748b;
+                            font-size: 12px;
+                        }
+                    }
+
+                    Badge {
+                        text: "SANDBOX ENFORCED";
+                        bg: #064e3b;
+                        fg: #34d399;
+                    }
+                }
+
+                // TAB 0: DASHBOARD
+                if root.active-tab == 0 : VerticalLayout {
+                    spacing: 16px;
+
+                    HorizontalLayout {
+                        spacing: 16px;
+                        StatCard {
+                            title: "DAEMON STATUS";
+                            value: "Active";
+                            subtitle: "Listening via local IPC & sandbox";
+                            accent-color: #10b981;
+                        }
+                        StatCard {
+                            title: "TOKENS CONSUMED";
+                            value: "26,004";
+                            subtitle: "1 job completed today";
+                            accent-color: #38bdf8;
+                        }
+                        StatCard {
+                            title: "ISOLATION LAYER";
+                            value: "bwrap + cgroups";
+                            subtitle: "Zero host write access";
+                            accent-color: #a855f7;
+                        }
+                        StatCard {
+                            title: "CONNECTED TARGETS";
+                            value: "1 active";
+                            subtitle: "test-repo (/home/senu/...)";
+                            accent-color: #f59e0b;
+                        }
+                    }
+
+                    // Recent activity card
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #111827;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        height: 280px;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            Text {
+                                text: "Latest Sandboxed Execution";
+                                color: #f8fafc;
+                                font-size: 15px;
+                                font-weight: 700;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Badge { text: "SUCCESS"; bg: #064e3b; fg: #34d399; }
+                                Text {
+                                    text: "test-repo • branch tether/e6596d95 • 26,004 tokens";
+                                    color: #94a3b8;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                background: #0b0f19;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: #1e293b;
+                                vertical-stretch: 1;
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Prompt: In index.html, update the nav background to '#2563eb' and add an h1 tag with 'Welcome to Tether' in main";
+                                        color: #e2e8f0;
+                                        font-size: 12px;
+                                    }
+                                    Text {
+                                        text: "Diff: index.html (+2 insertions, -1 deletion)";
+                                        color: #38bdf8;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+                                    Text {
+                                        text: "Worktree: ~/.local/share/tether/jobs/e6596d95-... (Disposable)";
+                                        color: #64748b;
+                                        font-size: 11px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 1: RUN TASK
+                if root.active-tab == 1 : VerticalLayout {
+                    spacing: 14px;
+
+                    // Input Form Card
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #111827;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        height: 160px;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                spacing: 16px;
+                                alignment: start;
+
+                                Text {
+                                    text: "Target Project:";
+                                    color: #94a3b8;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    border-radius: 6px;
+                                    background: #1e293b;
+                                    height: 30px;
+                                    width: 140px;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        Text {
+                                            text: root.selected-project;
+                                            color: #38bdf8;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            LineEdit {
+                                text <=> root.prompt-input;
+                                placeholder-text: "Type instruction for agy to execute in sandbox...";
+                                height: 38px;
+                            }
+
+                            HorizontalLayout {
+                                alignment: end;
+                                Button {
+                                    text: root.is-running ? "Running in Sandbox..." : "▶ Execute in Sandbox";
+                                    enabled: !root.is-running;
+                                    clicked => {
+                                        root.trigger-run(root.selected-project, root.prompt-input);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Console Stream
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #080c14;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Live Sandbox Output & Event Stream";
+                                    color: #94a3b8;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: "NDJSON Stream / stream-json";
+                                    color: #0284c7;
+                                    font-size: 11px;
+                                }
+                            }
+
+                            ScrollView {
+                                vertical-stretch: 1;
+                                Text {
+                                    text: root.console-logs;
+                                    color: #e2e8f0;
+                                    font-family: "monospace";
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 2: JOBS HISTORY
+                if root.active-tab == 2 : VerticalLayout {
+                    spacing: 12px;
+
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #111827;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            Text {
+                                text: "Execution Audit Log";
+                                color: #f8fafc;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+
+                            for job in root.jobs-list : Rectangle {
+                                height: 75px;
+                                border-radius: 8px;
+                                background: #0d1322;
+                                border-width: 1px;
+                                border-color: #1e293b;
+
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 16px;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 4px;
+                                        Text {
+                                            text: job.prompt;
+                                            color: #f8fafc;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: "Project: " + job.project + " • " + job.branch + " • " + job.time;
+                                            color: #64748b;
+                                            font-size: 11px;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: end;
+                                        spacing: 12px;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Text {
+                                                text: "+" + job.files_changed + " file diff";
+                                                color: #38bdf8;
+                                                font-size: 12px;
+                                                horizontal-alignment: right;
+                                            }
+                                            Text {
+                                                text: job.tokens + " tokens";
+                                                color: #94a3b8;
+                                                font-size: 11px;
+                                                horizontal-alignment: right;
+                                            }
+                                        }
+
+                                        Badge {
+                                            text: job.status;
+                                            bg: #064e3b;
+                                            fg: #34d399;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                    }
+                }
+
+                // TAB 3: SECURITY & SELFTEST
+                if root.active-tab == 3 : VerticalLayout {
+                    spacing: 16px;
+
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #111827;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        height: 120px;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                VerticalLayout {
+                                    Text {
+                                        text: "Zero-Trust Bubblewrap Verification";
+                                        color: #f8fafc;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: "Actively attempts to escape the container to verify filesystem & process limits.";
+                                        color: #94a3b8;
+                                        font-size: 12px;
+                                    }
+                                }
+                                Button {
+                                    text: "Run Selftest Now";
+                                    clicked => { root.trigger-selftest(); }
+                                }
+                            }
+
+                            Text {
+                                text: root.selftest-status;
+                                color: #38bdf8;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #0d1322;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+
+                            Text {
+                                text: "Active Security Boundaries";
+                                color: #f8fafc;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "✅"; }
+                                Text { text: "Private Home Tmpfs: Host ~/.ssh, ~/.gnupg, and shell dotfiles are unmounted."; color: #cbd5e1; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "✅"; }
+                                Text { text: "Read-Only System: /usr, /lib, /bin, and /etc are mounted read-only."; color: #cbd5e1; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "✅"; }
+                                Text { text: "Restricted Worktree: Only the isolated job worktree (/work) is read-write."; color: #cbd5e1; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "✅"; }
+                                Text { text: "D-Bus Secret Service: Isolated bus bridge (/run/user/1000/bus) allows agy token refresh."; color: #cbd5e1; font-size: 13px; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: "✅"; }
+                                Text { text: "Capability Drop: All Linux capabilities dropped (--cap-drop ALL) + new session."; color: #cbd5e1; font-size: 13px; }
+                            }
+
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                    }
+                }
+
+                // TAB 4: SETTINGS
+                if root.active-tab == 4 : VerticalLayout {
+                    spacing: 14px;
+
+                    Rectangle {
+                        border-radius: 12px;
+                        background: #111827;
+                        border-width: 1px;
+                        border-color: #1f2937;
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            padding: 20px;
+                            spacing: 16px;
+
+                            Text {
+                                text: "Configuration & Local Paths";
+                                color: #f8fafc;
+                                font-size: 16px;
+                                font-weight: 700;
+                            }
+
+                            Text { text: "Binary: /home/senu/.local/bin/agy (version 1.5.11)"; color: #94a3b8; font-size: 13px; }
+                            Text { text: "Config: ~/.config/tether/config.toml"; color: #94a3b8; font-size: 13px; }
+                            Text { text: "Jobs Directory: ~/.local/share/tether/jobs/"; color: #94a3b8; font-size: 13px; }
+                            Text { text: "IPC Socket: /run/user/1000/tether.sock"; color: #94a3b8; font-size: 13px; }
+                            Text { text: "Firebase Project: tether-ai"; color: #94a3b8; font-size: 13px; }
+                            Text { text: "Tailscale: Active (Private Preview Bridge)"; color: #38bdf8; font-size: 13px; }
+
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

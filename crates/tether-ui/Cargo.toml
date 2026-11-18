@@ -1,0 +1,28 @@
+[package]
+name = "tether-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tether-ui"
+path = "src/main.rs"
+
+[dependencies]
+tether-core = { workspace = true }
+tether-agy = { workspace = true }
+tether-git = { workspace = true }
+tether-sandbox = { workspace = true }
+
+slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tempfile = { workspace = true }
+
+[build-dependencies]
+slint-build = "=1.18.1"

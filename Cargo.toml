@@ -5,6 +5,7 @@ members = [
     "crates/tether-git",
     "crates/tether-sandbox",
     "crates/tetherd",
+    "crates/tether-ui",
 ]
 resolver = "2"
 
