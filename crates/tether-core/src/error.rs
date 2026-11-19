@@ -26,6 +26,9 @@ pub enum TetherError {
     #[error("Job timed out after {0} seconds")]
     Timeout(u64),
 
+    #[error("Network error: {0}")]
+    Network(String),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 

@@ -6,6 +6,7 @@ members = [
     "crates/tether-sandbox",
     "crates/tetherd",
     "crates/tether-ui",
+    "crates/tether-firebase",
 ]
 resolver = "2"
 
@@ -36,3 +37,4 @@ tether-core = { path = "crates/tether-core" }
 tether-agy = { path = "crates/tether-agy" }
 tether-git = { path = "crates/tether-git" }
 tether-sandbox = { path = "crates/tether-sandbox" }
+tether-firebase = { path = "crates/tether-firebase" }
