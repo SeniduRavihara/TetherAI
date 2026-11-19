@@ -2,7 +2,10 @@ use clap::{Parser, Subcommand};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tether_agy::{AgentEvent, AgyRunner, RunRequest};
-use tether_core::config::{AppConfig, DeviceConfig, FirebaseConfig, LimitsConfig, PreviewConfig, ProjectConfig, SandboxConfig};
+use tether_core::config::{
+    AppConfig, DeviceConfig, FirebaseConfig, LimitsConfig, PreviewConfig, ProjectConfig,
+    SandboxConfig,
+};
 use tether_git::GitManager;
 use tether_sandbox::{SandboxBuilder, SandboxOptions};
 use tokio::sync::mpsc;
@@ -73,12 +76,15 @@ async fn main() -> anyhow::Result<()> {
 
 async fn run_selftest_cmd(config: &AppConfig, project_name: Option<&str>) -> anyhow::Result<()> {
     let proj = match project_name {
-        Some(name) => config.projects.get(name).ok_or_else(|| {
-            anyhow::anyhow!("Project '{}' not found in config", name)
-        })?,
-        None => config.projects.values().next().ok_or_else(|| {
-            anyhow::anyhow!("No projects configured to test sandbox")
-        })?,
+        Some(name) => config
+            .projects
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("Project '{}' not found in config", name))?,
+        None => config
+            .projects
+            .values()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("No projects configured to test sandbox"))?,
     };
 
     let temp_dir = tempfile::tempdir()?;
@@ -123,7 +129,8 @@ async fn run_local_job(
     info!("Base branch: {}", proj.base_branch);
 
     // 1. Create Git Worktree
-    GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch).await?;
+    GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch)
+        .await?;
 
     let base_commit = GitManager::get_base_commit(&worktree_path, &proj.base_branch).await?;
     info!("Base commit: {}", base_commit);
@@ -143,10 +150,17 @@ async fn run_local_job(
                 AgentEvent::ToolCall { tool_name, .. } => {
                     info!("🛠️ Tool call: {}", tool_name);
                 }
-                AgentEvent::StepDone { step_index, duration_seconds, usage } => {
+                AgentEvent::StepDone {
+                    step_index,
+                    duration_seconds,
+                    usage,
+                } => {
                     let dur = duration_seconds.unwrap_or(0.0);
                     let toks = usage.map(|u| u.total_tokens).unwrap_or(0);
-                    info!("✅ Step {} completed in {:.2}s ({} tokens)", step_index, dur, toks);
+                    info!(
+                        "✅ Step {} completed in {:.2}s ({} tokens)",
+                        step_index, dur, toks
+                    );
                 }
                 AgentEvent::Result { status, .. } => {
                     info!("🏁 Agent finished with status: {}", status);

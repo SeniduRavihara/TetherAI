@@ -36,7 +36,9 @@ impl GitManager {
 
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!("Failed to create worktree: {err}")));
+            return Err(TetherError::Git(format!(
+                "Failed to create worktree: {err}"
+            )));
         }
 
         Ok(())
@@ -75,7 +77,9 @@ impl GitManager {
 
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!("Failed to get HEAD commit: {err}")));
+            return Err(TetherError::Git(format!(
+                "Failed to get HEAD commit: {err}"
+            )));
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -92,7 +96,9 @@ impl GitManager {
 
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!("Failed to get base commit: {err}")));
+            return Err(TetherError::Git(format!(
+                "Failed to get base commit: {err}"
+            )));
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -126,7 +132,9 @@ impl GitManager {
             .await?;
 
         if patch_output.status.success() {
-            let preview = String::from_utf8_lossy(&patch_output.stdout).trim().to_string();
+            let preview = String::from_utf8_lossy(&patch_output.stdout)
+                .trim()
+                .to_string();
             if !preview.is_empty() {
                 diff_stat.patch_preview = Some(preview);
             }
@@ -162,15 +170,27 @@ fn parse_shortstat(text: &str) -> DiffStat {
     for part in text.split(',') {
         let part = part.trim();
         if part.contains("file") {
-            if let Some(num) = part.split_whitespace().next().and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(num) = part
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+            {
                 stat.files_changed = num;
             }
         } else if part.contains("insertion") {
-            if let Some(num) = part.split_whitespace().next().and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(num) = part
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+            {
                 stat.insertions = num;
             }
         } else if part.contains("deletion") {
-            if let Some(num) = part.split_whitespace().next().and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(num) = part
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+            {
                 stat.deletions = num;
             }
         }

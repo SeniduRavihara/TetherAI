@@ -85,8 +85,14 @@ impl AgyRunner {
             .spawn()
             .map_err(|e| TetherError::Agent(format!("Failed to spawn agent: {e}")))?;
 
-        let stdout = child.stdout.take().ok_or_else(|| TetherError::Agent("Missing stdout".into()))?;
-        let stderr = child.stderr.take().ok_or_else(|| TetherError::Agent("Missing stderr".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| TetherError::Agent("Missing stdout".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| TetherError::Agent("Missing stderr".into()))?;
 
         let mut stdout_reader = BufReader::new(stdout).lines();
         let mut stderr_reader = BufReader::new(stderr).lines();
@@ -151,7 +157,10 @@ impl AgyRunner {
             }
         }
 
-        let status = child.wait().await.map_err(|e| TetherError::Agent(format!("Failed waiting for agent: {e}")))?;
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| TetherError::Agent(format!("Failed waiting for agent: {e}")))?;
 
         if auth_required {
             return Err(TetherError::AuthRequired);

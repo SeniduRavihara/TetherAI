@@ -211,3 +211,25 @@ impl Default for PreviewConfig {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_config_defaults() {
+        let agy = AgyConfig::default();
+        assert_eq!(agy.default_effort, "medium");
+        assert_eq!(agy.print_timeout_min, 25);
+
+        let limits = LimitsConfig::default();
+        assert_eq!(limits.max_concurrent_jobs, 1);
+        assert_eq!(limits.max_jobs_per_hour, 10);
+        assert_eq!(limits.max_tokens_per_job, 2_000_000);
+
+        let preview = PreviewConfig::default();
+        assert!(preview.enabled);
+        assert!(preview.tailscale);
+        assert_eq!(preview.ttl_min, 30);
+    }
+}

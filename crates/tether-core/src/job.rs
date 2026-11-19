@@ -170,3 +170,82 @@ pub struct LogEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_job_status_terminal() {
+        assert!(!JobStatus::Queued.is_terminal());
+        assert!(!JobStatus::Preparing.is_terminal());
+        assert!(!JobStatus::Running.is_terminal());
+        assert!(!JobStatus::Verifying.is_terminal());
+        assert!(!JobStatus::AwaitingApproval.is_terminal());
+        assert!(!JobStatus::Publishing.is_terminal());
+
+        assert!(JobStatus::Succeeded.is_terminal());
+        assert!(JobStatus::SucceededNoPush.is_terminal());
+        assert!(JobStatus::Failed.is_terminal());
+        assert!(JobStatus::Canceled.is_terminal());
+        assert!(JobStatus::TimedOut.is_terminal());
+        assert!(JobStatus::Rejected.is_terminal());
+    }
+
+    #[test]
+    fn test_job_serialization_roundtrip() {
+        let job = Job {
+            id: "job-123".into(),
+            owner_uid: "uid-456".into(),
+            device_id: "dev-789".into(),
+            project_id: "test-repo".into(),
+            prompt: "Make the navbar sticky".into(),
+            options: JobOptions::default(),
+            status: JobStatus::Queued,
+            created_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+            branch: Some("tether/job-123".into()),
+            base_branch: Some("main".into()),
+            base_commit: Some("c0ffee".into()),
+            head_commit: None,
+            summary: None,
+            diff_stat: None,
+            preview_url: None,
+            screenshots: vec![],
+            usage: None,
+            error: None,
+            approval: None,
+            cancel_requested: false,
+            agy_conversation_id: None,
+        };
+
+        let json = serde_json::to_string(&job).expect("serialize job");
+        assert!(json.contains("\"ownerUid\":\"uid-456\""));
+        assert!(json.contains("\"status\":\"queued\""));
+
+        let deserialized: Job = serde_json::from_str(&json).expect("deserialize job");
+        assert_eq!(deserialized.id, "job-123");
+        assert_eq!(deserialized.status, JobStatus::Queued);
+        assert_eq!(deserialized.options.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn test_log_event_serialization() {
+        let log = LogEvent {
+            seq: 1,
+            ts: Utc::now(),
+            kind: LogKind::Tool,
+            text: "Reading file src/main.rs".into(),
+            tool_name: Some("read_file".into()),
+        };
+
+        let json = serde_json::to_string(&log).expect("serialize log");
+        assert!(json.contains("\"kind\":\"tool\""));
+        assert!(json.contains("\"toolName\":\"read_file\""));
+
+        let de: LogEvent = serde_json::from_str(&json).expect("deserialize log");
+        assert_eq!(de.kind, LogKind::Tool);
+        assert_eq!(de.tool_name.as_deref(), Some("read_file"));
+    }
+}

@@ -31,14 +31,24 @@ impl SandboxBuilder {
             .arg("--clearenv");
 
         // System directories (read-only)
-        cmd.arg("--ro-bind").arg("/usr").arg("/usr")
-            .arg("--symlink").arg("usr/lib").arg("/lib")
-            .arg("--symlink").arg("usr/lib64").arg("/lib64")
-            .arg("--symlink").arg("usr/bin").arg("/bin");
+        cmd.arg("--ro-bind")
+            .arg("/usr")
+            .arg("/usr")
+            .arg("--symlink")
+            .arg("usr/lib")
+            .arg("/lib")
+            .arg("--symlink")
+            .arg("usr/lib64")
+            .arg("/lib64")
+            .arg("--symlink")
+            .arg("usr/bin")
+            .arg("/bin");
 
         // Essential networking & certs
         if Path::new("/etc/resolv.conf").exists() {
-            cmd.arg("--ro-bind").arg("/etc/resolv.conf").arg("/etc/resolv.conf");
+            cmd.arg("--ro-bind")
+                .arg("/etc/resolv.conf")
+                .arg("/etc/resolv.conf");
         }
         if Path::new("/etc/ssl").exists() {
             cmd.arg("--ro-bind").arg("/etc/ssl").arg("/etc/ssl");
@@ -48,13 +58,18 @@ impl SandboxBuilder {
         }
 
         // Ephemeral proc, dev, tmp
-        cmd.arg("--proc").arg("/proc")
-            .arg("--dev").arg("/dev")
-            .arg("--tmpfs").arg("/tmp");
+        cmd.arg("--proc")
+            .arg("/proc")
+            .arg("--dev")
+            .arg("/dev")
+            .arg("--tmpfs")
+            .arg("/tmp");
 
         // Sandboxed Home directory (ephemeral tmpfs)
-        cmd.arg("--dir").arg("/home/senu")
-            .arg("--dir").arg("/home/senu/.local/bin");
+        cmd.arg("--dir")
+            .arg("/home/senu")
+            .arg("--dir")
+            .arg("/home/senu/.local/bin");
 
         // Bind agy binary
         cmd.arg("--ro-bind")
@@ -94,9 +109,15 @@ impl SandboxBuilder {
             .arg("/work");
 
         // Controlled environment variables
-        cmd.arg("--setenv").arg("HOME").arg("/home/senu")
-            .arg("--setenv").arg("USER").arg("senu")
-            .arg("--setenv").arg("PATH").arg("/home/senu/.local/bin:/usr/bin:/bin");
+        cmd.arg("--setenv")
+            .arg("HOME")
+            .arg("/home/senu")
+            .arg("--setenv")
+            .arg("USER")
+            .arg("senu")
+            .arg("--setenv")
+            .arg("PATH")
+            .arg("/home/senu/.local/bin:/usr/bin:/bin");
 
         if let Some(ref dbus) = opts.dbus_bus_path {
             cmd.arg("--setenv")
@@ -117,12 +138,9 @@ impl SandboxBuilder {
         info!("Running sandbox security selftest...");
 
         // 1. Verify ~/.ssh is inaccessible
-        let test1 = Self::build_bwrap_command(
-            opts,
-            &["ls".into(), "/home/senu/.ssh".into()],
-        )
-        .output()
-        .await?;
+        let test1 = Self::build_bwrap_command(opts, &["ls".into(), "/home/senu/.ssh".into()])
+            .output()
+            .await?;
 
         if test1.status.success() {
             return Err(TetherError::Sandbox(
@@ -131,12 +149,10 @@ impl SandboxBuilder {
         }
 
         // 2. Verify write protection outside /work
-        let test2 = Self::build_bwrap_command(
-            opts,
-            &["touch".into(), "/usr/malicious_write_test".into()],
-        )
-        .output()
-        .await?;
+        let test2 =
+            Self::build_bwrap_command(opts, &["touch".into(), "/usr/malicious_write_test".into()])
+                .output()
+                .await?;
 
         if test2.status.success() {
             return Err(TetherError::Sandbox(
@@ -145,12 +161,9 @@ impl SandboxBuilder {
         }
 
         // 3. Verify /work is writable
-        let test3 = Self::build_bwrap_command(
-            opts,
-            &["touch".into(), "/work/.selftest_ok".into()],
-        )
-        .output()
-        .await?;
+        let test3 = Self::build_bwrap_command(opts, &["touch".into(), "/work/.selftest_ok".into()])
+            .output()
+            .await?;
 
         if !test3.status.success() {
             return Err(TetherError::Sandbox(

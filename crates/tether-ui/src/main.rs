@@ -4,7 +4,10 @@ use slint::{Model, ModelRc, VecModel};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tether_agy::{AgentEvent, AgyRunner, RunRequest};
-use tether_core::config::{AppConfig, DeviceConfig, FirebaseConfig, LimitsConfig, PreviewConfig, ProjectConfig, SandboxConfig};
+use tether_core::config::{
+    AppConfig, DeviceConfig, FirebaseConfig, LimitsConfig, PreviewConfig, ProjectConfig,
+    SandboxConfig,
+};
 use tether_git::GitManager;
 use tether_sandbox::{SandboxBuilder, SandboxOptions};
 use tokio::sync::mpsc;
@@ -75,7 +78,10 @@ async fn main() -> anyhow::Result<()> {
         if let Some(ui) = app_weak.upgrade() {
             ui.set_is_running(true);
             let current = ui.get_console_logs();
-            let banner = format!("\n--- Starting Job for [{}] ---\nPrompt: {}\n", proj_name_str, prompt_str);
+            let banner = format!(
+                "\n--- Starting Job for [{}] ---\nPrompt: {}\n",
+                proj_name_str, prompt_str
+            );
             ui.set_console_logs(format!("{}{}", current, banner).into());
         }
 
@@ -100,7 +106,13 @@ async fn main() -> anyhow::Result<()> {
             let worktree_path = cfg.sandbox.jobs_dir.join(&job_id);
 
             // Create worktree
-            let _ = GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch).await;
+            let _ = GitManager::create_worktree(
+                &proj.repo,
+                &worktree_path,
+                &branch_name,
+                &proj.base_branch,
+            )
+            .await;
 
             let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(100);
             let cancel = CancellationToken::new();
@@ -111,14 +123,27 @@ async fn main() -> anyhow::Result<()> {
                 while let Some(event) = event_rx.recv().await {
                     let log_line = match event {
                         AgentEvent::TextDelta { delta } => delta,
-                        AgentEvent::ToolCall { tool_name, .. } => format!("\n[TOOL CALL] {}\n", tool_name),
-                        AgentEvent::StepDone { step_index, duration_seconds, usage } => {
+                        AgentEvent::ToolCall { tool_name, .. } => {
+                            format!("\n[TOOL CALL] {}\n", tool_name)
+                        }
+                        AgentEvent::StepDone {
+                            step_index,
+                            duration_seconds,
+                            usage,
+                        } => {
                             let dur = duration_seconds.unwrap_or(0.0);
                             let toks = usage.map(|u| u.total_tokens).unwrap_or(0);
-                            format!("\n[STEP {}] Done in {:.1}s ({} tokens)\n", step_index, dur, toks)
+                            format!(
+                                "\n[STEP {}] Done in {:.1}s ({} tokens)\n",
+                                step_index, dur, toks
+                            )
                         }
-                        AgentEvent::Result { status, .. } => format!("\n[FINISHED] Status: {}\n", status),
-                        AgentEvent::AuthRequired => "\n[ERROR] Authentication required\n".to_string(),
+                        AgentEvent::Result { status, .. } => {
+                            format!("\n[FINISHED] Status: {}\n", status)
+                        }
+                        AgentEvent::AuthRequired => {
+                            "\n[ERROR] Authentication required\n".to_string()
+                        }
                         _ => String::new(),
                     };
 
@@ -168,26 +193,39 @@ async fn main() -> anyhow::Result<()> {
             let outcome = runner.run_with_command(cmd, req, event_tx, cancel).await;
             let _ = logger.await;
 
-            let diff_stat = GitManager::get_diff_stat(&worktree_path, &proj.base_branch).await.unwrap_or_default();
+            let diff_stat = GitManager::get_diff_stat(&worktree_path, &proj.base_branch)
+                .await
+                .unwrap_or_default();
 
-            let tokens_used = outcome.as_ref().ok().and_then(|o| o.usage.as_ref()).map(|u| u.total_tokens).unwrap_or(0);
-            let final_status = outcome.as_ref().map(|o| o.status.clone()).unwrap_or_else(|_| "FAILED".to_string());
+            let tokens_used = outcome
+                .as_ref()
+                .ok()
+                .and_then(|o| o.usage.as_ref())
+                .map(|u| u.total_tokens)
+                .unwrap_or(0);
+            let final_status = outcome
+                .as_ref()
+                .map(|o| o.status.clone())
+                .unwrap_or_else(|_| "FAILED".to_string());
 
             let app_weak_final = app_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = app_weak_final.upgrade() {
                     ui.set_is_running(false);
                     let mut list: Vec<JobItem> = ui.get_jobs_list().iter().collect();
-                    list.insert(0, JobItem {
-                        id: job_id[..8].into(),
-                        project: proj_name_str.into(),
-                        prompt: prompt_str.into(),
-                        status: final_status.into(),
-                        branch: branch_name.into(),
-                        files_changed: diff_stat.files_changed as i32,
-                        tokens: tokens_used as i32,
-                        time: "Just now".into(),
-                    });
+                    list.insert(
+                        0,
+                        JobItem {
+                            id: job_id[..8].into(),
+                            project: proj_name_str.into(),
+                            prompt: prompt_str.into(),
+                            status: final_status.into(),
+                            branch: branch_name.into(),
+                            files_changed: diff_stat.files_changed as i32,
+                            tokens: tokens_used as i32,
+                            time: "Just now".into(),
+                        },
+                    );
                     ui.set_jobs_list(ModelRc::new(VecModel::from(list)));
                 }
             });
