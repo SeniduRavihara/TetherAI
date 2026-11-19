@@ -1,0 +1,137 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: devices
+    // Document ID: {deviceId}
+    // Fields:
+    //   - Represents the Linux host daemon.
+    //   - Managed exclusively by the host daemon via Firebase Admin SDK (service account).
+    //   - Read: Authenticated users can read/list devices to select an agent host.
+    //   - Write: Denied for all client SDKs.
+    //
+    // Collection: jobs
+    // Document ID: {jobId}
+    // Fields:
+    //   - ownerUid: string (required, immutable) - UID of job owner (request.auth.uid)
+    //   - deviceId: string (required, immutable) - Target daemon device ID
+    //   - projectId: string (required, immutable) - Target project repository name/id
+    //   - prompt: string (required, 1-4000 characters, immutable) - Instructions for coding agent
+    //   - status: string (required, initial value 'queued') - Execution lifecycle state
+    //   - createdAt: timestamp (required, immutable) - Submission timestamp
+    //   - id: string (optional, immutable) - Unique job ID
+    //   - options: map (optional) - Additional execution configuration
+    //   - cancelRequested: bool (optional, mutable by owner) - User cancellation flag
+    //   - approval: map (optional, mutable by owner) - User approval state:
+    //       - requested: string (required if approval present) - Action requested (e.g. 'push')
+    //       - granted: bool (required if approval present) - Approval decision
+    //       - decidedAt: timestamp (optional) - Timestamp of approval decision
+    //   - Read: Allowed only if user is authenticated and is the owner (ownerUid == request.auth.uid).
+    //   - Create: Allowed only if authenticated, owner matches auth.uid, status is 'queued',
+    //             prompt is string (1-4000 chars), deviceId & projectId are strings, createdAt is timestamp.
+    //   - Update: Allowed only for document owner, and ONLY for fields 'cancelRequested' and/or 'approval'.
+    //   - Delete: Denied for all client SDKs.
+    //
+    // Collection: jobs/{jobId}/logs
+    // Document ID: {seq}
+    // Fields:
+    //   - seq: int/number (required) - Monotonic sequence number
+    //   - ts: timestamp (required) - Timestamp of log event
+    //   - kind: string (required) - Event kind ('text' | 'tool' | 'system' | 'error')
+    //   - text: string (required) - Streamed output text
+    //   - toolName: string (optional) - Invoked tool name
+    //   - Read: Allowed if authenticated and user owns the parent job document.
+    //   - Write: Denied for all client SDKs (written by host daemon via service account).
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if authenticated user owns the resource based on uid
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check if authenticated user owns the parent job document
+    function isJobOwner(jobId) {
+      return isAuthenticated() &&
+        get(/databases/$(database)/documents/jobs/$(jobId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Validate approval object structure
+    function isValidApproval(approval) {
+      return approval is map
+        && approval.granted is bool
+        && approval.requested is string
+        && approval.requested.size() > 0
+        && approval.requested.size() <= 64
+        && (!('decidedAt' in approval) || approval.decidedAt is timestamp);
+    }
+
+    // Validate job creation data schema and bounds
+    function isValidJobCreate() {
+      let data = request.resource.data;
+      return data.ownerUid == request.auth.uid
+        && data.status == 'queued'
+        && data.prompt is string
+        && data.prompt.size() > 0
+        && data.prompt.size() <= 4000
+        && data.deviceId is string
+        && data.deviceId.size() > 0
+        && data.deviceId.size() <= 128
+        && data.projectId is string
+        && data.projectId.size() > 0
+        && data.projectId.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || (data.id is string && data.id.size() <= 128))
+        && (!('options' in data) || data.options is map)
+        && (!('cancelRequested' in data) || data.cancelRequested is bool)
+        && (!('approval' in data) || isValidApproval(data.approval));
+    }
+
+    // Validate job update mutations (only cancelRequested and approval can change)
+    function isValidJobUpdate() {
+      let diff = request.resource.data.diff(resource.data);
+      let data = request.resource.data;
+      return diff.affectedKeys().hasOnly(['cancelRequested', 'approval'])
+        && (!('cancelRequested' in data) || data.cancelRequested is bool)
+        && (!('approval' in data) || isValidApproval(data.approval));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Devices collection: Represents Linux host daemons
+    match /devices/{deviceId} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Jobs collection: Represents coding tasks submitted by users
+    match /jobs/{jobId} {
+      allow read: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isAuthenticated() && isValidJobCreate();
+      allow update: if isAuthenticated() && resource.data.ownerUid == request.auth.uid && isValidJobUpdate();
+      allow delete: if false;
+
+      // Streamed logs subcollection for a job
+      match /logs/{seq} {
+        allow read: if isJobOwner(jobId);
+        allow write: if false;
+      }
+    }
+  }
+}

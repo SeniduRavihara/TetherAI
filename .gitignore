@@ -12,8 +12,10 @@ service-account*.json
 *.pem
 credentials.json
 
-# Tether Local State & Sockets
-*.sock
+# Logs
+*.log
+firebase-debug.log*
+
 jobs/
 state/
 
