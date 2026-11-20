@@ -43,6 +43,8 @@ pub struct JobOptions {
     pub conversation_id: Option<String>,
     #[serde(default = "default_true")]
     pub take_screenshot: bool,
+    pub thread_id: Option<String>,
+    pub parent_job_id: Option<String>,
     #[serde(default = "default_true")]
     pub start_preview: bool,
 }
@@ -58,6 +60,8 @@ impl Default for JobOptions {
             effort: Some("medium".into()),
             conversation_id: None,
             take_screenshot: true,
+            thread_id: None,
+            parent_job_id: None,
             start_preview: true,
         }
     }

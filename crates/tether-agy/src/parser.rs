@@ -25,6 +25,7 @@ pub fn parse_stream_line(line: &str) -> Option<AgentEvent> {
         "init" => {
             let conv_id = v
                 .get("conversation_id")
+                .or_else(|| v.pointer("/init/conversation_id"))
                 .and_then(|c| c.as_str())
                 .unwrap_or_default()
                 .to_string();

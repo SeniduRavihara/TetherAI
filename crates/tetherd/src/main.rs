@@ -5,6 +5,8 @@ use std::sync::Arc;
 use tether_agy::{AgentEvent, AgyRunner, RunRequest};
 use tether_core::config::{AppConfig, DeviceConfig, FirebaseConfig, LimitsConfig, PreviewConfig, ProjectConfig, SandboxConfig};
 use tether_core::job::Job;
+use tether_core::session::{is_new_chat_instruction, ProjectSession, SessionStore};
+use tether_core::system_prompt::SystemPromptBuilder;
 use tether_firebase::FirebaseClient;
 use tether_git::GitManager;
 use tether_sandbox::{SandboxBuilder, SandboxOptions};
@@ -13,6 +15,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn, Level};
 use tracing_subscriber::FmtSubscriber;
 use uuid::Uuid;
+
+mod conversation;
+mod preview;
+use preview::PreviewManager;
 
 #[derive(Parser, Debug)]
 #[command(name = "tetherd", about = "Tether Daemon & CLI")]
@@ -155,24 +161,66 @@ async fn execute_remote_job(
         return Ok(());
     }
 
+    let id = job.id.clone();
+    if let Err(error) = run_claimed_job(config, firebase.clone(), job).await {
+        firebase.complete_job(&id, "failed", Some(&error.to_string()), None, None, None, None, None).await?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn run_claimed_job(config: &AppConfig, firebase: Arc<FirebaseClient>, job: Job) -> anyhow::Result<()> {
     // 2. Validate project
-    let proj = match config.projects.get(&job.project_id) {
+    let proj = match config.get_project(&job.project_id) {
         Some(p) => p.clone(),
         None => {
             error!("Project '{}' not allowed on this device", job.project_id);
             firebase
-                .complete_job(&job.id, "rejected", Some("Project not configured on host device"), None, None, None)
+                .complete_job(&job.id, "rejected", Some("Project not configured on host device"), None, None, None, None, None)
                 .await?;
             return Ok(());
         }
     };
 
+    let store = SessionStore::default_store();
+    let is_new_chat = is_new_chat_instruction(&job.prompt);
+    if is_new_chat {
+        info!("🔄 New chat instruction detected for [{}] - clearing session", job.project_id);
+        let _ = store.reset(&job.project_id);
+    }
+
+    let session = if is_new_chat { None } else { store.get(&job.project_id) };
+    let parent = if is_new_chat {
+        None
+    } else {
+        conversation::parent(&config.sandbox.jobs_dir, &job).await?
+    };
+    let conv_id = parent
+        .as_ref()
+        .map(|state| state.conversation.clone())
+        .or_else(|| session.as_ref().and_then(|s| s.conversation_id.clone()));
+
+    let prior_branch = job.options.parent_job_id.as_ref().map(|p| format!("tether/{p}"));
+    let base = parent
+        .as_ref()
+        .map(|state| state.commit.as_str())
+        .or_else(|| session.as_ref().and_then(|s| s.last_commit.as_deref()))
+        .or_else(|| prior_branch.as_deref())
+        .unwrap_or(&proj.base_branch);
     let branch_name = format!("tether/{}", job.id);
     let worktree_path = config.sandbox.jobs_dir.join(&job.id);
 
     // 3. Create git worktree
-    info!("Setting up git worktree for job {} on branch {}", job.id, branch_name);
-    GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch).await?;
+    info!("Setting up git worktree for job {} on branch {} (base: {})", job.id, branch_name, base);
+    if let Err(e) = GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, base).await {
+        warn!("Failed to create worktree from {base}, falling back to {}: {e}", proj.base_branch);
+        GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch).await?;
+    }
+
+    // 3b. Inject System Prompt & Predefined Commands into worktree
+    let _ = SystemPromptBuilder::inject_into_worktree(&worktree_path, &job.project_id, &proj, config);
+
+    let starting_commit = GitManager::get_head_commit(&worktree_path).await?;
 
     // 4. Update status to running
     firebase.update_job_status(&job.id, "running").await?;
@@ -250,9 +298,9 @@ async fn execute_remote_job(
     let req = RunRequest {
         prompt: job.prompt.clone(),
         working_dir: worktree_path.clone(),
-        conversation_id: None,
-        model: job.options.model,
-        effort: job.options.effort.or_else(|| Some(config.agy.default_effort.clone())),
+        conversation_id: conv_id,
+        model: job.options.model.clone(),
+        effort: job.options.effort.clone().or_else(|| Some(config.agy.default_effort.clone())),
         timeout_secs: proj.timeout_min * 60,
     };
 
@@ -266,18 +314,63 @@ async fn execute_remote_job(
     cancel_monitor.abort();
 
     // 6. Inspect Diff
-    let diff_stat = GitManager::get_diff_stat(&worktree_path, &proj.base_branch).await.unwrap_or_default();
+    let diff_stat = GitManager::get_diff_stat(&worktree_path, &starting_commit).await?;
 
     match outcome_result {
         Ok(outcome) => {
             info!("Agent finished job {}: status={}", job.id, outcome.status);
 
-            // Gate approval if changes were made
+            let success = matches!(outcome.status.to_ascii_lowercase().as_str(), "success" | "succeeded" | "completed" | "ok");
+            if !success {
+                let message = if outcome.response.is_empty() { &outcome.status } else { &outcome.response };
+                firebase.complete_job(&job.id, "failed", Some(message), None, Some(&diff_stat), outcome.usage.as_ref(), None, None).await?;
+                return Ok(());
+            }
             if diff_stat.files_changed > 0 {
-                info!("Changes detected (+{} / -{}). Awaiting approval...", diff_stat.insertions, diff_stat.deletions);
-                firebase.update_job_status(&job.id, "awaiting_approval").await?;
+                GitManager::commit_changes(&worktree_path, &format!("tether: {}", job.prompt)).await?;
+            }
+            let head_commit = GitManager::get_head_commit(&worktree_path).await?;
+            if let Some(id) = outcome.conversation_id.filter(|id| !id.is_empty()) {
+                conversation::save(&config.sandbox.jobs_dir, &job, head_commit.clone(), id.clone()).await?;
+                firebase.mark_resumable(&job.id).await?;
 
-                let _ = firebase
+                let mut s = session.unwrap_or_else(|| ProjectSession::new(&job.project_id, &branch_name));
+                s.conversation_id = Some(id);
+                s.branch = branch_name.clone();
+                s.last_commit = Some(head_commit);
+                s.last_job_id = Some(job.id.clone());
+                s.updated_at = chrono::Utc::now().to_rfc3339();
+                let _ = store.save(&s);
+            }
+
+            if outcome.action_command.as_deref() == Some("NEW_CHAT") {
+                info!("🔄 Agent triggered [ACTION:NEW_CHAT]. Project [{}] session reset for next run.", job.project_id);
+                let _ = store.reset(&job.project_id);
+            }
+            if diff_stat.files_changed > 0 {
+                // Start ephemeral preview dev server + Cloudflare Quick Tunnel if dev_cmd configured
+                let preview_session = if let Some(ref dev_cmd) = proj.dev_cmd {
+                    match PreviewManager::start(&worktree_path, dev_cmd).await {
+                        Ok(session) => {
+                            info!("🌐 Live preview active at: {}", session.preview_url);
+                            Some(session)
+                        }
+                        Err(e) => {
+                            warn!("Failed to start live preview dev server: {e}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let preview_url = preview_session.as_ref().map(|s| s.preview_url.as_str());
+                let local_url = preview_session.as_ref().map(|s| s.local_url.as_str());
+
+                info!("Changes detected (+{} / -{}). Awaiting approval...", diff_stat.insertions, diff_stat.deletions);
+
+
+                firebase
                     .complete_job(
                         &job.id,
                         "awaiting_approval",
@@ -285,8 +378,10 @@ async fn execute_remote_job(
                         Some(&branch_name),
                         Some(&diff_stat),
                         outcome.usage.as_ref(),
+                        preview_url,
+                        local_url,
                     )
-                    .await;
+                    .await?;
 
                 // Wait up to 10 minutes for mobile approval
                 let mut approval_interval = tokio::time::interval(std::time::Duration::from_secs(3));
@@ -299,35 +394,61 @@ async fn execute_remote_job(
                             break;
                         } else {
                             info!("Job {} rejected by user on phone", job.id);
+                            if let Some(session) = preview_session {
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(tokio::time::Duration::from_secs(5 * 60)).await;
+                                    session.shutdown().await;
+                                });
+                            }
                             firebase.update_job_status(&job.id, "succeeded_no_push").await?;
                             return Ok(());
                         }
                     }
                 }
 
+                if let Some(session) = preview_session {
+                    // Keep preview running for 15 minutes in background so the user can inspect the live site
+                    tokio::spawn(async move {
+                        info!("Preview session will remain active for 15 minutes in background (port {})", session.port);
+                        tokio::time::sleep(tokio::time::Duration::from_secs(15 * 60)).await;
+                        session.shutdown().await;
+                    });
+                }
+
                 if approved {
                     info!("Approval granted! Pushing branch {}...", branch_name);
                     firebase.update_job_status(&job.id, "publishing").await?;
-                    // In real environment: GitManager::push_branch(&worktree_path, "origin", &branch_name).await?;
+                    if let Err(e) = GitManager::push_branch(&worktree_path, "origin", &branch_name).await {
+                        return Err(e.into());
+                    }
                     firebase.update_job_status(&job.id, "succeeded").await?;
+                } else {
+                    firebase.update_job_status(&job.id, "succeeded_no_push").await?;
                 }
             } else {
                 firebase
                     .complete_job(
                         &job.id,
-                        &outcome.status,
+                        "succeeded",
                         Some(&outcome.response),
                         Some(&branch_name),
                         Some(&diff_stat),
                         outcome.usage.as_ref(),
+                        None,
+                        None,
                     )
                     .await?;
             }
         }
         Err(e) => {
             error!("Job {} failed: {e}", job.id);
+            let status = match e {
+                tether_core::error::TetherError::Canceled => "canceled",
+                tether_core::error::TetherError::Timeout(_) => "timed_out",
+                _ => "failed",
+            };
             firebase
-                .complete_job(&job.id, "failed", Some(&e.to_string()), None, None, None)
+                .complete_job(&job.id, status, Some(&e.to_string()), None, None, None, None, None)
                 .await?;
         }
     }
@@ -374,9 +495,22 @@ async fn run_local_job(
     prompt: &str,
 ) -> anyhow::Result<()> {
     let proj = config
-        .projects
-        .get(project_name)
+        .get_project(project_name)
         .ok_or_else(|| anyhow::anyhow!("Project '{}' not found in config", project_name))?;
+
+    let store = SessionStore::default_store();
+    let is_new_chat = is_new_chat_instruction(prompt);
+    if is_new_chat {
+        info!("🔄 New chat instruction detected for [{}] - clearing session", project_name);
+        let _ = store.reset(project_name);
+    }
+
+    let existing_session = if is_new_chat { None } else { store.get(project_name) };
+    let conv_id = existing_session.as_ref().and_then(|s| s.conversation_id.clone());
+    let base_ref = existing_session
+        .as_ref()
+        .and_then(|s| s.last_commit.as_deref().or(Some(s.branch.as_str())))
+        .unwrap_or(&proj.base_branch);
 
     let job_id = Uuid::new_v4().to_string();
     let branch_name = format!("tether/{}", job_id);
@@ -384,9 +518,16 @@ async fn run_local_job(
 
     info!("🚀 Initializing Tether job: {}", job_id);
     info!("Target repo: {:?}", proj.repo);
-    info!("Base branch: {}", proj.base_branch);
+    info!("Base ref: {}", base_ref);
 
-    GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch).await?;
+    if let Err(e) = GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, base_ref).await {
+        warn!("Failed to create worktree from {base_ref}, falling back to {}: {e}", proj.base_branch);
+        GitManager::create_worktree(&proj.repo, &worktree_path, &branch_name, &proj.base_branch).await?;
+    }
+
+    // Inject System Prompt & Predefined Commands into worktree
+    let _ = SystemPromptBuilder::inject_into_worktree(&worktree_path, project_name, proj, config);
+
     let base_commit = GitManager::get_base_commit(&worktree_path, &proj.base_branch).await?;
 
     let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(100);
@@ -440,7 +581,7 @@ async fn run_local_job(
     let req = RunRequest {
         prompt: prompt.to_string(),
         working_dir: worktree_path.clone(),
-        conversation_id: None,
+        conversation_id: conv_id,
         model,
         effort: effort.or_else(|| Some(config.agy.default_effort.clone())),
         timeout_secs: proj.timeout_min * 60,
@@ -472,6 +613,19 @@ async fn run_local_job(
 
     if let Ok(outcome) = outcome_result {
         info!("Run successful! Status: {}", outcome.status);
+
+        if outcome.action_command.as_deref() == Some("NEW_CHAT") {
+            info!("🔄 Agent triggered [ACTION:NEW_CHAT]. Resetting [{}] session.", project_name);
+            let _ = store.reset(project_name);
+        } else if let Some(cid) = outcome.conversation_id {
+            let mut s = existing_session.unwrap_or_else(|| ProjectSession::new(project_name, &branch_name));
+            s.conversation_id = Some(cid);
+            s.branch = branch_name.clone();
+            s.last_commit = Some(head_commit);
+            s.last_job_id = Some(job_id[..8].to_string());
+            s.updated_at = chrono::Utc::now().to_rfc3339();
+            let _ = store.save(&s);
+        }
     }
 
     Ok(())

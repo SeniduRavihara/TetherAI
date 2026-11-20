@@ -141,6 +141,8 @@ impl FirebaseClient {
 
                     let mut options = JobOptions::default();
                     if let Some(opts) = f.get("options").and_then(|o| o.get("mapValue")).and_then(|m| m.get("fields")) {
+                        options.thread_id = opts.get("threadId").and_then(extract_string);
+                        options.parent_job_id = opts.get("parentJobId").and_then(extract_string);
                         if let Some(effort) = opts.get("effort").and_then(extract_string) {
                             options.effort = Some(effort);
                         }
@@ -185,6 +187,14 @@ impl FirebaseClient {
         let token = self.get_token().await?;
         let url = format!("{}/jobs/{}?updateMask.fieldPaths=status&updateMask.fieldPaths=startedAt", self.base_url(), job_id);
 
+        let doc: Value = self.http.get(format!("{}/jobs/{}", self.base_url(), job_id))
+            .bearer_auth(&token).send().await.and_then(|r| r.error_for_status())
+            .map_err(|e| TetherError::Network(e.to_string()))?
+            .json().await.map_err(|e| TetherError::Network(e.to_string()))?;
+        if doc.pointer("/fields/status/stringValue").and_then(Value::as_str) != Some("queued") {
+            return Ok(false);
+        }
+        let version = doc["updateTime"].as_str().ok_or_else(|| TetherError::Config("Missing job version".into()))?;
         let payload = json!({
             "fields": {
                 "status": string_val("preparing"),
@@ -195,6 +205,7 @@ impl FirebaseClient {
         let resp = self
             .http
             .patch(&url)
+            .query(&[("currentDocument.updateTime", version)])
             .header("Authorization", format!("Bearer {token}"))
             .json(&payload)
             .send()
@@ -225,7 +236,7 @@ impl FirebaseClient {
 
         if !resp.status().is_success() {
             let err = resp.text().await.unwrap_or_default();
-            error!("Failed to update job status: {}", err);
+            return Err(TetherError::Network(format!("Failed to update job status: {err}")));
         }
 
         Ok(())
@@ -273,6 +284,8 @@ impl FirebaseClient {
         branch: Option<&str>,
         diff_stat: Option<&DiffStat>,
         usage: Option<&TokenUsage>,
+        preview_url: Option<&str>,
+        local_preview_url: Option<&str>,
     ) -> Result<()> {
         let token = self.get_token().await?;
         let mut mask_fields = vec![
@@ -293,6 +306,16 @@ impl FirebaseClient {
         if let Some(b) = branch {
             fields["branch"] = string_val(b);
             mask_fields.push("branch");
+        }
+
+        if let Some(p) = preview_url {
+            fields["previewUrl"] = string_val(p);
+            mask_fields.push("previewUrl");
+        }
+
+        if let Some(lp) = local_preview_url {
+            fields["localPreviewUrl"] = string_val(lp);
+            mask_fields.push("localPreviewUrl");
         }
 
         if let Some(diff) = diff_stat {
@@ -336,7 +359,40 @@ impl FirebaseClient {
 
         if !resp.status().is_success() {
             let err = resp.text().await.unwrap_or_default();
-            error!("Failed to complete job: {}", err);
+            return Err(TetherError::Network(format!("Failed to complete job: {err}")));
+        }
+
+        Ok(())
+    }
+
+    pub async fn mark_resumable(&self, job_id: &str) -> Result<()> {
+        self.http.patch(format!("{}/jobs/{}?updateMask.fieldPaths=resumable", self.base_url(), job_id))
+            .bearer_auth(self.get_token().await?)
+            .json(&json!({"fields": {"resumable": bool_val(true)}}))
+            .send().await.and_then(|r| r.error_for_status())
+            .map_err(|e| TetherError::Network(e.to_string()))?;
+        Ok(())
+    }
+
+    pub async fn set_preview_url(&self, job_id: &str, preview_url: &str) -> Result<()> {
+        let token = self.get_token().await?;
+        let url = format!("{}/jobs/{}?updateMask.fieldPaths=previewUrl", self.base_url(), job_id);
+        let fields = json!({
+            "previewUrl": string_val(preview_url),
+        });
+
+        let resp = self
+            .http
+            .patch(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .json(&json!({ "fields": fields }))
+            .send()
+            .await
+            .map_err(|e| TetherError::Network(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            let err = resp.text().await.unwrap_or_default();
+            error!("Failed to set previewUrl: {}", err);
         }
 
         Ok(())

@@ -75,6 +75,35 @@ async fn test_git_worktree_lifecycle_and_diff() {
     assert_eq!(diff.insertions, 1);
     assert_eq!(diff.deletions, 0);
 
+    // A follow-up starts at the prior turn's saved revision, while its preview stays intact.
+    GitManager::commit_changes(&worktree_path, "first edit")
+        .await
+        .unwrap();
+    let previous = GitManager::get_head_commit(&worktree_path).await.unwrap();
+    let next = worktree_dir.path().join("followup");
+    GitManager::create_worktree(repo_path, &next, "tether/followup", &previous)
+        .await
+        .unwrap();
+    let first_revision = tokio::fs::read_to_string(next.join("file.txt"))
+        .await
+        .unwrap();
+    assert!(first_revision.contains("Added line"));
+    tokio::fs::write(
+        next.join("file.txt"),
+        format!("{first_revision}Follow-up edit\n"),
+    )
+    .await
+    .unwrap();
+    let diff = GitManager::get_diff_stat(&next, &previous).await.unwrap();
+    assert_eq!(diff.insertions, 1);
+    assert_eq!(
+        tokio::fs::read_to_string(worktree_path.join("file.txt"))
+            .await
+            .unwrap(),
+        first_revision
+    );
+    GitManager::remove_worktree(repo_path, &next).await.unwrap();
+
     // 5. Remove worktree
     GitManager::remove_worktree(repo_path, &worktree_path)
         .await

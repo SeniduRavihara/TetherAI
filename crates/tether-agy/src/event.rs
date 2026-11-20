@@ -56,4 +56,5 @@ pub struct RunOutcome {
     pub status: String,
     pub response: String,
     pub usage: Option<TokenUsage>,
+    pub action_command: Option<String>,
 }

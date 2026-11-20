@@ -4,7 +4,7 @@ import {
   getFirestore,
   collection,
   doc,
-  addDoc,
+  setDoc,
   updateDoc,
   serverTimestamp,
   query,
@@ -23,12 +23,15 @@ export const firebaseConfig = {
 };
 
 // Initialize Firebase (singleton pattern)
-export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+export const app =
+  getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 
 export interface JobData {
-  id?: string;
+  id: string;
+  resumable?: boolean;
+  options?: { threadId?: string; parentJobId?: string; turn?: number };
   ownerUid: string;
   deviceId: string;
   projectId: string;
@@ -43,7 +46,9 @@ export interface JobData {
     | "succeeded"
     | "failed"
     | "canceled"
-    | "rejected";
+    | "rejected"
+    | "succeeded_no_push"
+    | "timed_out";
   createdAt: any;
   startedAt?: any;
   finishedAt?: any;
@@ -59,6 +64,7 @@ export interface JobData {
     patchPreview?: string;
   };
   previewUrl?: string;
+  localPreviewUrl?: string;
   usage?: {
     inputTokens: number;
     outputTokens: number;
@@ -86,24 +92,30 @@ export async function createJob(
   deviceId: string,
   projectId: string,
   prompt: string,
-  options: { model?: string; effort?: string } = {}
+  options: {
+    effort: string;
+    threadId?: string;
+    parentJobId?: string;
+    turn: number;
+  },
 ) {
   const jobsRef = collection(db, "jobs");
-  return await addDoc(jobsRef, {
+  // A turn has one document address across tabs. Rules deny overwriting an existing job.
+  const ref = options.threadId
+    ? doc(jobsRef, `${options.threadId}-${options.turn}`)
+    : doc(jobsRef);
+  const threadId = options.threadId || ref.id;
+  await setDoc(ref, {
     ownerUid,
     deviceId,
     projectId,
     prompt,
-    options: {
-      model: options.model || "",
-      effort: options.effort || "medium",
-      takeScreenshot: true,
-      startPreview: true,
-    },
+    options: { ...options, threadId, takeScreenshot: true, startPreview: true },
     status: "queued",
     createdAt: serverTimestamp(),
     cancelRequested: false,
   });
+  return threadId;
 }
 
 export async function requestJobCancel(jobId: string) {
@@ -113,7 +125,11 @@ export async function requestJobCancel(jobId: string) {
   });
 }
 
-export async function decideJobApproval(jobId: string, requested: string, granted: boolean) {
+export async function decideJobApproval(
+  jobId: string,
+  requested: string,
+  granted: boolean,
+) {
   const jobRef = doc(db, "jobs", jobId);
   return await updateDoc(jobRef, {
     approval: {

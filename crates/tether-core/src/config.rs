@@ -177,6 +177,39 @@ pub struct AppConfig {
     pub projects: HashMap<String, ProjectConfig>,
 }
 
+impl AppConfig {
+    pub fn load_default() -> Result<Self, crate::error::TetherError> {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/senu".into());
+        let default_config_path = PathBuf::from(&home).join(".config/tether/config.toml");
+        if default_config_path.exists() {
+            let content = std::fs::read_to_string(&default_config_path)
+                .map_err(|e| crate::error::TetherError::Config(format!("Failed to read config: {e}")))?;
+            let config: AppConfig = toml::from_str(&content)
+                .map_err(|e| crate::error::TetherError::Config(format!("Failed to parse config: {e}")))?;
+            return Ok(config);
+        }
+        Err(crate::error::TetherError::Config(format!(
+            "Config file not found at {}",
+            default_config_path.display()
+        )))
+    }
+
+    pub fn get_project(&self, name: &str) -> Option<&ProjectConfig> {
+        if let Some(p) = self.projects.get(name) {
+            return Some(p);
+        }
+        let dashed = name.replace('.', "-");
+        if let Some(p) = self.projects.get(&dashed) {
+            return Some(p);
+        }
+        let dotted = name.replace('-', ".");
+        if let Some(p) = self.projects.get(&dotted) {
+            return Some(p);
+        }
+        None
+    }
+}
+
 impl Default for AgyConfig {
     fn default() -> Self {
         Self {

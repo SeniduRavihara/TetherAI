@@ -117,7 +117,7 @@ impl AgyRunner {
                             if let Some(event) = parse_stream_line(&l) {
                                 match &event {
                                     AgentEvent::Init { conversation_id: id, .. } => {
-                                        conversation_id = Some(id.clone());
+                                        if !id.is_empty() { conversation_id = Some(id.clone()); }
                                     }
                                     AgentEvent::Result { status, response, usage } => {
                                         final_status = status.clone();
@@ -170,11 +170,14 @@ impl AgyRunner {
             final_status = format!("EXIT_{}", status.code().unwrap_or(-1));
         }
 
+        let action_command = tether_core::session::extract_action_command(&final_response);
+
         Ok(RunOutcome {
             conversation_id,
             status: final_status,
             response: final_response,
             usage: final_usage,
+            action_command,
         })
     }
 }

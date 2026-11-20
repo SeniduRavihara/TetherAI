@@ -91,6 +91,7 @@ impl AgentRunner for FakeAgyRunner {
                 thinking_tokens: 50,
                 total_tokens: 1600,
             }),
+            action_command: None,
         })
     }
 }

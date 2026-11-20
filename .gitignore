@@ -22,6 +22,7 @@ state/
 # Node / PWA
 node_modules/
 .next/
+.next-dev/
 out/
 build/
 dist/

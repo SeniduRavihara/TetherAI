@@ -2,8 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Tether — Mobile Agent Relay",
-  description: "Control your Linux AI Agent and execute code remotely from your phone",
+  title: "TetherAI | Coding workspace",
+  description: "Chat with your laptop coding agent, refine changes, and review previous results.",
+  icons: { icon: [{ url: "/favicon.ico", sizes: "16x16 32x32" }, { url: "/icon.svg", type: "image/svg+xml", sizes: "any" }] },
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
@@ -15,9 +16,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
-  themeColor: "#0284c7",
+  themeColor: "#fbfaf8",
 };
 
 export default function RootLayout({
@@ -27,7 +26,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="antialiased min-h-screen bg-[#090d16] text-[#f8fafc]">
+      <body className="antialiased min-h-screen">
         {children}
       </body>
     </html>
