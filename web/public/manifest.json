@@ -1,18 +1,42 @@
 {
-  "name": "TetherAI Coding Workspace",
+  "name": "Tether",
   "short_name": "Tether",
-  "description": "Control your Linux AI Agent and execute code remotely from your phone",
+  "description": "Send coding tasks from your phone to your own computer",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#fbfaf8",
-  "theme_color": "#fbfaf8",
-  "orientation": "portrait-primary",
+  "background_color": "#1b191f",
+  "theme_color": "#1b191f",
   "icons": [
     {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
-  ]
+  ],
+  "id": "/",
+  "categories": [
+    "developer",
+    "productivity"
+  ],
+  "lang": "en",
+  "scope": "/"
 }

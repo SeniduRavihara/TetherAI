@@ -1,0 +1,13 @@
+[Unit]
+Description=Tether: runs coding tasks from your phone in a sandbox
+Documentation=file:%h/.config/tether/config.toml
+After=network-online.target dbus.socket
+
+[Service]
+ExecStart=%h/.local/bin/tetherd daemon
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

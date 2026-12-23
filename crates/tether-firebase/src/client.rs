@@ -1,470 +1,359 @@
-use crate::value::*;
+use crate::value::{decode_fields, encode, encode_fields};
 use gcp_auth::{CustomServiceAccount, TokenProvider};
-use serde_json::{json, Value};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Map, Value};
 use std::path::Path;
-use std::sync::Arc;
+use std::time::Duration;
 use tether_core::error::{Result, TetherError};
-use tether_core::job::{ApprovalState, DiffStat, Job, JobOptions, JobStatus, TokenUsage};
-use tracing::{debug, error};
+use tether_core::job::{Job, JobSource, LogEvent, Screenshot};
+use tether_core::session::truncate_chars;
+use tracing::warn;
+
+/// Fields the daemon writes. The phone owns `approval` and `cancelRequested`.
+const JOB_FIELDS: [&str; 16] = [
+    "status",
+    "startedAt",
+    "finishedAt",
+    "branch",
+    "baseBranch",
+    "baseCommit",
+    "headCommit",
+    "summary",
+    "diffStat",
+    "previewUrl",
+    "localPreviewUrl",
+    "screenshotCount",
+    "resumable",
+    "usage",
+    "error",
+    "deviceId",
+];
+
+/// What the owner has asked for on the phone.
+#[derive(Debug, Default, PartialEq)]
+pub struct Decision {
+    pub cancel: bool,
+    pub approval: Option<bool>,
+}
 
 pub struct FirebaseClient {
-    project_id: String,
-    auth: Arc<CustomServiceAccount>,
+    base: String,
+    project: String,
+    /// `None` with the local emulator.
+    auth: Option<CustomServiceAccount>,
     http: reqwest::Client,
 }
 
-impl FirebaseClient {
-    pub fn new(project_id: String, service_account_path: &Path) -> Result<Self> {
-        let auth = CustomServiceAccount::from_file(service_account_path)
-            .map_err(|e| TetherError::Config(format!("Failed to load service account: {e}")))?;
+fn network(e: impl std::fmt::Display) -> TetherError {
+    TetherError::Network(e.to_string())
+}
 
+fn refused(status: StatusCode, answer: &Value) -> TetherError {
+    let message = answer
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("no details");
+    network(format!("Firestore refused ({status}): {message}"))
+}
+
+impl FirebaseClient {
+    pub fn new(project_id: &str, service_account: &Path) -> Result<Self> {
+        let documents = format!("v1/projects/{project_id}/databases/(default)/documents");
+        let (base, auth) = match std::env::var("FIRESTORE_EMULATOR_HOST") {
+            Ok(host) => (format!("http://{host}/{documents}"), None),
+            Err(_) => {
+                let auth = CustomServiceAccount::from_file(service_account)
+                    .map_err(|e| TetherError::Config(format!("Service account: {e}")))?;
+                (
+                    format!("https://firestore.googleapis.com/{documents}"),
+                    Some(auth),
+                )
+            }
+        };
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(network)?;
         Ok(Self {
-            project_id,
-            auth: Arc::new(auth),
-            http: reqwest::Client::new(),
+            base,
+            project: project_id.into(),
+            auth,
+            http,
         })
     }
 
-    pub async fn get_token(&self) -> Result<String> {
-        let token = self
-            .auth
-            .token(&["https://www.googleapis.com/auth/datastore"])
+    async fn token(&self) -> Result<String> {
+        match &self.auth {
+            None => Ok("owner".into()),
+            Some(auth) => auth
+                .token(&[
+                    "https://www.googleapis.com/auth/datastore",
+                    "https://www.googleapis.com/auth/firebase.messaging",
+                ])
+                .await
+                .map(|t| t.as_str().to_string())
+                .map_err(network),
+        }
+    }
+
+    /// Sends a request, repeating it after network trouble, throttling and server errors.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, Value)> {
+        let mut wait = Duration::from_millis(400);
+        for attempt in 1.. {
+            let mut request = self
+                .http
+                .request(method.clone(), format!("{}{path}", self.base))
+                .query(query)
+                .bearer_auth(self.token().await?);
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            let error = match request.send().await {
+                Ok(r) if r.status().is_server_error() || r.status() == 429 => {
+                    network(format!("Firestore answered {}", r.status()))
+                }
+                Ok(response) => {
+                    let status = response.status();
+                    return Ok((status, response.json().await.unwrap_or(Value::Null)));
+                }
+                Err(e) => network(e.without_url()),
+            };
+            if attempt == 4 {
+                return Err(error);
+            }
+            warn!("{error}. Trying again");
+            tokio::time::sleep(wait).await;
+            wait *= 3;
+        }
+        unreachable!()
+    }
+
+    async fn expect(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        let (status, value) = self.send(method, path, query, body).await?;
+        if status.is_success() {
+            return Ok(value);
+        }
+        Err(refused(status, &value))
+    }
+
+    async fn set(&self, path: &str, document: Value) -> Result<()> {
+        let fields = encode_fields(document.as_object().unwrap_or(&Map::new()));
+        let body = json!({ "fields": fields });
+        self.expect(Method::PATCH, path, &[], Some(&body))
             .await
-            .map_err(|e| TetherError::Config(format!("Failed to obtain GCP OAuth token: {e}")))?;
-        Ok(token.as_str().to_string())
+            .map(drop)
     }
 
-    fn base_url(&self) -> String {
-        format!(
-            "https://firestore.googleapis.com/v1/projects/{}/databases/(default)/documents",
-            self.project_id
-        )
-    }
-
+    /// `ownerUid` is what the security rules use to decide who may use this computer.
     pub async fn send_heartbeat(
         &self,
-        device_id: &str,
+        device: &str,
+        owner: &str,
         status: &str,
-        version: &str,
-        agy_version: &str,
+        agent_version: &str,
         projects: &[String],
     ) -> Result<()> {
-        let token = self.get_token().await?;
-        let url = format!("{}/devices/{}", self.base_url(), device_id);
-
-        let proj_values: Vec<Value> = projects.iter().map(|p| string_val(p)).collect();
-
-        let fields = json!({
-            "fields": {
-                "name": string_val(device_id),
-                "status": string_val(status),
-                "version": string_val(version),
-                "agyVersion": string_val(agy_version),
-                "lastSeen": timestamp_now(),
-                "projects": array_val(proj_values)
-            }
+        let document = json!({
+            "name": device,
+            "ownerUid": owner,
+            "status": status,
+            "version": env!("CARGO_PKG_VERSION"),
+            "agyVersion": agent_version,
+            "lastSeen": chrono::Utc::now().to_rfc3339(),
+            "projects": projects,
         });
-
-        let resp = self
-            .http
-            .patch(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&fields)
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            let err = resp.text().await.unwrap_or_default();
-            error!("Firestore heartbeat error: {}", err);
-            return Err(TetherError::Config(format!("Heartbeat failed: {err}")));
-        }
-
-        debug!("Heartbeat sent successfully for {}", device_id);
-        Ok(())
+        self.set(&format!("/devices/{device}"), document).await
     }
 
-    pub async fn fetch_queued_jobs(&self, device_id: &str) -> Result<Vec<Job>> {
-        let token = self.get_token().await?;
-        let url = format!("{}:runQuery", self.base_url());
-
-        let query = json!({
-            "structuredQuery": {
-                "from": [{ "collectionId": "jobs" }],
-                "where": {
-                    "fieldFilter": {
-                        "field": { "fieldPath": "deviceId" },
-                        "op": "EQUAL",
-                        "value": string_val(device_id)
-                    }
-                }
-            }
-        });
-
-        let resp = self
-            .http
-            .post(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&query)
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            let err = resp.text().await.unwrap_or_default();
-            return Err(TetherError::Config(format!("Query failed: {err}")));
+    /// Queued jobs that this computer's owner created. Anyone else's are never read.
+    pub async fn queued_jobs(&self, device: &str, owner: &str) -> Result<Vec<Job>> {
+        if owner.is_empty() {
+            return Ok(vec![]);
         }
-
-        let results: Vec<Value> = resp
-            .json()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        let mut jobs = Vec::new();
-
-        for item in results {
-            if let Some(doc) = item.get("document") {
-                let name = doc.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let job_id = name.split('/').last().unwrap_or("").to_string();
-                let fields = doc.get("fields");
-
-                if let Some(f) = fields {
-                    let status_str = f.get("status").and_then(extract_string).unwrap_or_default();
-                    if status_str != "queued" {
-                        continue;
-                    }
-
-                    let prompt = f.get("prompt").and_then(extract_string).unwrap_or_default();
-                    let project_id = f.get("projectId").and_then(extract_string).unwrap_or_default();
-                    let owner_uid = f.get("ownerUid").and_then(extract_string).unwrap_or_default();
-                    let cancel_req = f.get("cancelRequested").and_then(extract_bool).unwrap_or(false);
-
-                    let mut options = JobOptions::default();
-                    if let Some(opts) = f.get("options").and_then(|o| o.get("mapValue")).and_then(|m| m.get("fields")) {
-                        options.thread_id = opts.get("threadId").and_then(extract_string);
-                        options.parent_job_id = opts.get("parentJobId").and_then(extract_string);
-                        if let Some(effort) = opts.get("effort").and_then(extract_string) {
-                            options.effort = Some(effort);
-                        }
-                        if let Some(model) = opts.get("model").and_then(extract_string) {
-                            options.model = Some(model);
-                        }
-                    }
-
-                    jobs.push(Job {
-                        id: job_id,
-                        owner_uid,
-                        device_id: device_id.to_string(),
-                        project_id,
-                        prompt,
-                        options,
-                        status: JobStatus::Queued,
-                        created_at: chrono::Utc::now(),
-                        started_at: None,
-                        finished_at: None,
-                        branch: None,
-                        base_branch: None,
-                        base_commit: None,
-                        head_commit: None,
-                        summary: None,
-                        diff_stat: None,
-                        preview_url: None,
-                        screenshots: vec![],
-                        usage: None,
-                        error: None,
-                        approval: None,
-                        cancel_requested: cancel_req,
-                        agy_conversation_id: None,
-                    });
-                }
-            }
-        }
-
+        let filter = |field: &str, value: &str| {
+            json!({ "fieldFilter": {
+                "field": { "fieldPath": field }, "op": "EQUAL", "value": encode(&json!(value))
+            }})
+        };
+        let query = json!({ "structuredQuery": {
+            "from": [{ "collectionId": "jobs" }],
+            "where": { "compositeFilter": { "op": "AND", "filters": [
+                filter("deviceId", device), filter("ownerUid", owner), filter("status", "queued")
+            ]}},
+            "limit": 20
+        }});
+        let rows = self
+            .expect(Method::POST, ":runQuery", &[], Some(&query))
+            .await?;
+        let mut jobs: Vec<Job> = rows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| parse_job(row.get("document")?))
+            .filter(|job| job.owner_uid == owner && job.device_id == device)
+            .collect();
+        jobs.sort_by_key(|job| job.created_at);
         Ok(jobs)
     }
 
-    pub async fn claim_job(&self, job_id: &str) -> Result<bool> {
-        let token = self.get_token().await?;
-        let url = format!("{}/jobs/{}?updateMask.fieldPaths=status&updateMask.fieldPaths=startedAt", self.base_url(), job_id);
-
-        let doc: Value = self.http.get(format!("{}/jobs/{}", self.base_url(), job_id))
-            .bearer_auth(&token).send().await.and_then(|r| r.error_for_status())
-            .map_err(|e| TetherError::Network(e.to_string()))?
-            .json().await.map_err(|e| TetherError::Network(e.to_string()))?;
-        if doc.pointer("/fields/status/stringValue").and_then(Value::as_str) != Some("queued") {
+    /// True when this daemon took the job. The version check makes a double claim impossible.
+    pub async fn claim_job(&self, id: &str) -> Result<bool> {
+        let path = format!("/jobs/{id}");
+        let document = self.expect(Method::GET, &path, &[], None).await?;
+        if document
+            .pointer("/fields/status/stringValue")
+            .and_then(Value::as_str)
+            != Some("queued")
+        {
             return Ok(false);
         }
-        let version = doc["updateTime"].as_str().ok_or_else(|| TetherError::Config("Missing job version".into()))?;
-        let payload = json!({
-            "fields": {
-                "status": string_val("preparing"),
-                "startedAt": timestamp_now()
-            }
-        });
-
-        let resp = self
-            .http
-            .patch(&url)
-            .query(&[("currentDocument.updateTime", version)])
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        Ok(resp.status().is_success())
+        let commit = json!({ "writes": [{
+            "update": {
+                "name": document["name"],
+                "fields": { "status": encode(&json!("preparing")) }
+            },
+            "updateMask": { "fieldPaths": ["status"] },
+            "currentDocument": { "updateTime": document["updateTime"] }
+        }]});
+        let (status, answer) = self
+            .send(Method::POST, ":commit", &[], Some(&commit))
+            .await?;
+        let reason = answer.pointer("/error/status").and_then(Value::as_str);
+        match reason {
+            _ if status.is_success() => Ok(true),
+            // Another daemon changed the job first.
+            Some("FAILED_PRECONDITION" | "ABORTED") => Ok(false),
+            _ => Err(refused(status, &answer)),
+        }
     }
 
-    pub async fn update_job_status(&self, job_id: &str, status: &str) -> Result<()> {
-        let token = self.get_token().await?;
-        let url = format!("{}/jobs/{}?updateMask.fieldPaths=status", self.base_url(), job_id);
-
-        let payload = json!({
-            "fields": {
-                "status": string_val(status)
-            }
-        });
-
-        let resp = self
-            .http
-            .patch(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            let err = resp.text().await.unwrap_or_default();
-            return Err(TetherError::Network(format!("Failed to update job status: {err}")));
+    /// Writes the daemon's view of a job. Fields without a value are removed.
+    pub async fn write_job(&self, job: &Job) -> Result<()> {
+        let mut job = job.clone();
+        job.summary = job.summary.map(|s| truncate_chars(&s, 60_000));
+        if let Some(diff) = &mut job.diff_stat {
+            diff.patch_preview = diff
+                .patch_preview
+                .take()
+                .map(|p| truncate_chars(&p, 20_000));
         }
+        let mut document = serde_json::to_value(&job)?;
+        if let Some(map) = document.as_object_mut() {
+            map.retain(|key, _| JOB_FIELDS.contains(&key.as_str()));
+        }
+        let body = json!({ "fields": encode_fields(document.as_object().unwrap_or(&Map::new())) });
+        let mut query = vec![("currentDocument.exists", "true")];
+        query.extend(JOB_FIELDS.map(|field| ("updateMask.fieldPaths", field)));
+        self.expect(
+            Method::PATCH,
+            &format!("/jobs/{}", job.id),
+            &query,
+            Some(&body),
+        )
+        .await
+        .map(drop)
+    }
 
+    pub async fn append_log(&self, job_id: &str, event: &LogEvent) -> Result<()> {
+        let mut event = event.clone();
+        event.text = truncate_chars(&event.text, 20_000);
+        let path = format!("/jobs/{job_id}/logs/{}", event.seq);
+        self.set(&path, serde_json::to_value(event)?).await
+    }
+
+    pub async fn save_screenshot(
+        &self,
+        job_id: &str,
+        index: usize,
+        shot: &Screenshot,
+    ) -> Result<()> {
+        let path = format!("/jobs/{job_id}/screenshots/{index}");
+        self.set(&path, serde_json::to_value(shot)?).await
+    }
+
+    /// Notifies every phone where the owner allowed notifications.
+    pub async fn notify(&self, owner: &str, title: &str, body: &str, thread: &str) -> Result<()> {
+        let tokens = format!("/users/{owner}/tokens");
+        let list = self.expect(Method::GET, &tokens, &[], None).await?;
+        // There is no messaging emulator, so stop here when testing.
+        if self.auth.is_none() {
+            return Ok(());
+        }
+        let url = format!(
+            "https://fcm.googleapis.com/v1/projects/{}/messages:send",
+            self.project
+        );
+        for document in list["documents"].as_array().into_iter().flatten() {
+            let fields = decode_fields(&document["fields"]);
+            let (Some(token), Some(name)) = (fields["token"].as_str(), document["name"].as_str())
+            else {
+                continue;
+            };
+            let message = json!({ "message": {
+                "token": token,
+                "data": { "title": title, "body": truncate_chars(body, 160), "thread": thread },
+                "webpush": { "headers": { "Urgency": "high", "TTL": "3600" } },
+            }});
+            let response = self
+                .http
+                .post(&url)
+                .bearer_auth(self.token().await?)
+                .json(&message)
+                .send()
+                .await
+                .map_err(|e| network(e.without_url()))?;
+            match response.status() {
+                status if status.is_success() => {}
+                // The app was removed from that phone, or its address changed.
+                StatusCode::NOT_FOUND => {
+                    let id = name.rsplit('/').next().unwrap_or_default();
+                    self.expect(Method::DELETE, &format!("{tokens}/{id}"), &[], None)
+                        .await?;
+                }
+                status => warn!("A notification was refused ({status})"),
+            }
+        }
         Ok(())
     }
 
-    pub async fn append_log(
-        &self,
-        job_id: &str,
-        seq: u64,
-        kind: &str,
-        text: &str,
-        tool_name: Option<&str>,
-    ) -> Result<()> {
-        let token = self.get_token().await?;
-        let url = format!("{}/jobs/{}/logs/{}", self.base_url(), job_id, seq);
-
-        let mut fields_map = serde_json::Map::new();
-        fields_map.insert("seq".into(), int_val(seq as i64));
-        fields_map.insert("kind".into(), string_val(kind));
-        fields_map.insert("text".into(), string_val(text));
-        fields_map.insert("ts".into(), timestamp_now());
-
-        if let Some(tool) = tool_name {
-            fields_map.insert("toolName".into(), string_val(tool));
-        }
-
-        let payload = json!({ "fields": fields_map });
-
-        let _ = self
-            .http
-            .patch(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&payload)
-            .send()
-            .await;
-
-        Ok(())
-    }
-
-    pub async fn complete_job(
-        &self,
-        job_id: &str,
-        final_status: &str,
-        summary: Option<&str>,
-        branch: Option<&str>,
-        diff_stat: Option<&DiffStat>,
-        usage: Option<&TokenUsage>,
-        preview_url: Option<&str>,
-        local_preview_url: Option<&str>,
-    ) -> Result<()> {
-        let token = self.get_token().await?;
-        let mut mask_fields = vec![
-            "status",
-            "finishedAt",
+    pub async fn decision(&self, job_id: &str) -> Result<Decision> {
+        let query = [
+            ("mask.fieldPaths", "cancelRequested"),
+            ("mask.fieldPaths", "approval"),
         ];
-
-        let mut fields = json!({
-            "status": string_val(final_status),
-            "finishedAt": timestamp_now(),
-        });
-
-        if let Some(s) = summary {
-            fields["summary"] = string_val(s);
-            mask_fields.push("summary");
-        }
-
-        if let Some(b) = branch {
-            fields["branch"] = string_val(b);
-            mask_fields.push("branch");
-        }
-
-        if let Some(p) = preview_url {
-            fields["previewUrl"] = string_val(p);
-            mask_fields.push("previewUrl");
-        }
-
-        if let Some(lp) = local_preview_url {
-            fields["localPreviewUrl"] = string_val(lp);
-            mask_fields.push("localPreviewUrl");
-        }
-
-        if let Some(diff) = diff_stat {
-            let mut diff_fields = serde_json::Map::new();
-            diff_fields.insert("filesChanged".into(), int_val(diff.files_changed as i64));
-            diff_fields.insert("insertions".into(), int_val(diff.insertions as i64));
-            diff_fields.insert("deletions".into(), int_val(diff.deletions as i64));
-            if let Some(ref preview) = diff.patch_preview {
-                diff_fields.insert("patchPreview".into(), string_val(preview));
-            }
-            fields["diffStat"] = map_val(diff_fields);
-            mask_fields.push("diffStat");
-        }
-
-        if let Some(u) = usage {
-            let mut usage_fields = serde_json::Map::new();
-            usage_fields.insert("inputTokens".into(), int_val(u.input_tokens as i64));
-            usage_fields.insert("outputTokens".into(), int_val(u.output_tokens as i64));
-            usage_fields.insert("thinkingTokens".into(), int_val(u.thinking_tokens as i64));
-            usage_fields.insert("totalTokens".into(), int_val(u.total_tokens as i64));
-            fields["usage"] = map_val(usage_fields);
-            mask_fields.push("usage");
-        }
-
-        let query_mask = mask_fields
-            .iter()
-            .map(|f| format!("updateMask.fieldPaths={}", f))
-            .collect::<Vec<_>>()
-            .join("&");
-
-        let url = format!("{}/jobs/{}?{}", self.base_url(), job_id, query_mask);
-
-        let resp = self
-            .http
-            .patch(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "fields": fields }))
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            let err = resp.text().await.unwrap_or_default();
-            return Err(TetherError::Network(format!("Failed to complete job: {err}")));
-        }
-
-        Ok(())
+        let document = self
+            .expect(Method::GET, &format!("/jobs/{job_id}"), &query, None)
+            .await?;
+        let fields = decode_fields(&document["fields"]);
+        Ok(Decision {
+            cancel: fields["cancelRequested"] == true,
+            approval: fields.pointer("/approval/granted").and_then(Value::as_bool),
+        })
     }
+}
 
-    pub async fn mark_resumable(&self, job_id: &str) -> Result<()> {
-        self.http.patch(format!("{}/jobs/{}?updateMask.fieldPaths=resumable", self.base_url(), job_id))
-            .bearer_auth(self.get_token().await?)
-            .json(&json!({"fields": {"resumable": bool_val(true)}}))
-            .send().await.and_then(|r| r.error_for_status())
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-        Ok(())
-    }
-
-    pub async fn set_preview_url(&self, job_id: &str, preview_url: &str) -> Result<()> {
-        let token = self.get_token().await?;
-        let url = format!("{}/jobs/{}?updateMask.fieldPaths=previewUrl", self.base_url(), job_id);
-        let fields = json!({
-            "previewUrl": string_val(preview_url),
-        });
-
-        let resp = self
-            .http
-            .patch(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .json(&json!({ "fields": fields }))
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            let err = resp.text().await.unwrap_or_default();
-            error!("Failed to set previewUrl: {}", err);
-        }
-
-        Ok(())
-    }
-
-    pub async fn is_cancel_requested(&self, job_id: &str) -> Result<bool> {
-        let token = self.get_token().await?;
-        let url = format!("{}/jobs/{}", self.base_url(), job_id);
-
-        let resp = self
-            .http
-            .get(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            return Ok(false);
-        }
-
-        let doc: Value = resp
-            .json()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        let cancel = doc
-            .get("fields")
-            .and_then(|f| f.get("cancelRequested"))
-            .and_then(extract_bool)
-            .unwrap_or(false);
-
-        Ok(cancel)
-    }
-
-    pub async fn check_approval(&self, job_id: &str) -> Result<Option<ApprovalState>> {
-        let token = self.get_token().await?;
-        let url = format!("{}/jobs/{}", self.base_url(), job_id);
-
-        let resp = self
-            .http
-            .get(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .send()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            return Ok(None);
-        }
-
-        let doc: Value = resp
-            .json()
-            .await
-            .map_err(|e| TetherError::Network(e.to_string()))?;
-
-        let app_field = doc
-            .get("fields")
-            .and_then(|f| f.get("approval"))
-            .and_then(|a| a.get("mapValue"))
-            .and_then(|m| m.get("fields"));
-
-        if let Some(fields) = app_field {
-            let requested = fields.get("requested").and_then(extract_string).unwrap_or_default();
-            let granted = fields.get("granted").and_then(extract_bool).unwrap_or(false);
-            return Ok(Some(ApprovalState {
-                requested,
-                granted,
-                decided_at: None,
-            }));
-        }
-
-        Ok(None)
-    }
+fn parse_job(document: &Value) -> Option<Job> {
+    let id = document["name"].as_str()?.rsplit('/').next()?;
+    let mut fields = decode_fields(&document["fields"]);
+    fields["id"] = json!(id);
+    let mut job: Job = serde_json::from_value(fields)
+        .inspect_err(|e| warn!("Skipping unreadable job {id}: {e}"))
+        .ok()?;
+    job.source = JobSource::Remote;
+    // Only a local client may pick an arbitrary conversation or starting commit.
+    job.options.conversation_id = None;
+    job.options.base = None;
+    Some(job)
 }

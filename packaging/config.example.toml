@@ -1,0 +1,46 @@
+# Copy to ~/.config/tether/config.toml. Restart the daemon after a change.
+
+[device]
+id = "my-computer"
+# Filled in by the `tetherd pair` command that the phone app shows.
+owner_uid = ""
+
+[firebase]
+project_id = "my-firebase-project"
+# Project settings > Service accounts > Generate new private key. Keep it private (chmod 600).
+service_account_key = "/home/me/.config/tether/service-account.json"
+
+[agy]
+binary = "/home/me/.local/bin/agy"
+default_effort = "medium"
+
+[limits]
+max_concurrent_jobs = 1
+max_jobs_per_hour = 10
+max_tokens_per_job = 2000000
+daily_token_budget = 10000000
+approval_expiry_hours = 6
+
+[sandbox]
+jobs_dir = "/home/me/.local/share/tether/jobs"
+retention_hours = 24
+
+[preview]
+enabled = true
+ttl_min = 30
+# Publishes each preview at a random public Cloudflare address. Anyone with the address can open it.
+tunnel = true
+screenshots = true
+chromium_bin = "/usr/bin/google-chrome-stable"
+
+[projects.my-site]
+repo = "/home/me/my-site"
+base_branch = "main"
+# Extra folders the job may read, such as the Node installation.
+toolchain_binds = ["/home/me/.nvm"]
+install_cmd = "npm ci"
+dev_cmd = "npm run dev -- -H 0.0.0.0 -p {PORT}"
+healthcheck_url = "http://localhost:{PORT}"
+screenshot_paths = ["/"]
+memory_max = "6G"
+timeout_min = 25

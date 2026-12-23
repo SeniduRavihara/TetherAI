@@ -1,0 +1,783 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Btn } from "theme.slint";
+
+export struct BranchItem {
+    name: string,
+    short_sha: string,
+    author: string,
+    time_ago: string,
+    commit_msg: string,
+    is_base: bool,
+    has_worktree: bool,
+    worktree_path: string,
+    diff_summary: string,
+    diff_preview: string,
+    tree_node: string,
+}
+
+export struct GraphCommitItem {
+    sha: string,
+    short_sha: string,
+    author: string,
+    author_initials: string,
+    time_ago: string,
+    message: string,
+    ref_badge: string,
+    branches_count: int,
+    all_branches: string,
+    is_head: bool,
+    is_merge: bool,
+    track_col: int,
+    color_idx: int,
+    track0: bool,
+    track1: bool,
+    track2: bool,
+    track3: bool,
+    track4: bool,
+    has_connector: bool,
+    connector_x: int,
+    connector_w: int,
+    diff_stat: string,
+    diff_preview: string,
+}
+
+component GraphTrack inherits Rectangle {
+    in property <int> track-col: 0;
+    in property <int> color-idx: 0;
+    in property <bool> track0: false;
+    in property <bool> track1: false;
+    in property <bool> track2: false;
+    in property <bool> track3: false;
+    in property <bool> track4: false;
+    in property <bool> has-connector: false;
+    in property <int> connector-x: 0;
+    in property <int> connector-w: 0;
+    in property <bool> is-merge: false;
+    in property <bool> is-selected: false;
+
+    width: 80px;
+    height: 32px;
+    clip: true;
+
+    // Track 0 (x: 10px) - Pink
+    Rectangle {
+        x: 10px; width: 2px; height: 100%;
+        background: #ec4899;
+        visible: root.track0;
+    }
+
+    // Track 1 (x: 24px) - Purple
+    Rectangle {
+        x: 24px; width: 2px; height: 100%;
+        background: #a855f7;
+        visible: root.track1;
+    }
+
+    // Track 2 (x: 38px) - Amber
+    Rectangle {
+        x: 38px; width: 2px; height: 100%;
+        background: #f59e0b;
+        visible: root.track2;
+    }
+
+    // Track 3 (x: 52px) - Sky Blue
+    Rectangle {
+        x: 52px; width: 2px; height: 100%;
+        background: #38bdf8;
+        visible: root.track3;
+    }
+
+    // Track 4 (x: 66px) - Emerald
+    Rectangle {
+        x: 66px; width: 2px; height: 100%;
+        background: #10b981;
+        visible: root.track4;
+    }
+
+    // Connector between tracks (fork or merge)
+    if root.has-connector : Rectangle {
+        x: root.connector-x * 1px;
+        y: 15px;
+        width: root.connector-w * 1px;
+        height: 2px;
+        background: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
+    }
+
+    // Selected commit glow ring
+    if root.is-selected : Rectangle {
+        x: (10px + root.track-col * 14px) - 7px;
+        y: 8px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: Theme.ink;
+        background: transparent;
+    }
+
+    // Regular commit dot
+    if !root.is-merge : Rectangle {
+        x: (10px + root.track-col * 14px) - 5px;
+        y: 10px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: Theme.card;
+        background: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
+    }
+
+    // Merge commit bullseye (outer ring with center dot)
+    if root.is-merge : Rectangle {
+        x: (10px + root.track-col * 14px) - 6px;
+        y: 9px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        border-width: 2px;
+        border-color: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
+        background: Theme.card;
+
+        Rectangle {
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            background: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}
+
+export component GitView inherits VerticalLayout {
+    in property <string> project;
+    in property <bool> loading;
+    in property <[BranchItem]> branches-list;
+    in property <[GraphCommitItem]> graph-nodes;
+    in-out property <int> selected-graph-idx: 0;
+    in-out property <int> selected-branch-idx: 0;
+    in-out property <int> branch-view-mode: 0;
+    callback refresh();
+    callback select-commit(int);
+    callback start-from(string);
+
+    spacing: 10px;
+    vertical-stretch: 1;
+
+    // Top header with View Mode Selector (Commit Graph vs All Branch Worktrees)
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+        cross-axis-alignment: center;
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Text {
+                text: root.project;
+                color: Theme.ink;
+                font-size: 15px;
+                font-weight: 700;
+            }
+
+            // View Mode Selector
+            Rectangle {
+                height: 32px;
+                background: Theme.card;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.line;
+
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 4px;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        border-radius: 4px;
+                        background: root.branch-view-mode == 0 ? Theme.tint : transparent;
+                        border-width: root.branch-view-mode == 0 ? 1px : 0px;
+                        border-color: root.branch-view-mode == 0 ? Theme.violet : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "History (" + root.graph-nodes.length + ")";
+                                color: root.branch-view-mode == 0 ? Theme.violet : Theme.muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea { clicked => { root.branch-view-mode = 0; } }
+                    }
+
+                    Rectangle {
+                        border-radius: 4px;
+                        background: root.branch-view-mode == 1 ? Theme.tint : transparent;
+                        border-width: root.branch-view-mode == 1 ? 1px : 0px;
+                        border-color: root.branch-view-mode == 1 ? Theme.ok : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "Branches (" + root.branches-list.length + ")";
+                                color: root.branch-view-mode == 1 ? Theme.ok : Theme.muted;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea { clicked => { root.branch-view-mode = 1; } }
+                    }
+                }
+            }
+        }
+
+        Btn {
+                    text: "Refresh";
+            clicked => { root.refresh(); }
+        }
+    }
+
+    // VIEW MODE 0: Split pane: Left = Visual Graph List, Right = Commit Inspector & Diff
+    if root.branch-view-mode == 0 : HorizontalLayout {
+        spacing: 12px;
+        vertical-stretch: 1;
+
+        // Left: Visual Railway Git Graph List
+        Rectangle {
+            horizontal-stretch: 3;
+            min-width: 420px;
+            background: Theme.card;
+            border-color: Theme.line;
+            border-width: 1px;
+            border-radius: 4px;
+            clip: true;
+
+            VerticalLayout {
+                // Column Header Bar
+                Rectangle {
+                                    height: 26px;
+                                    background: Theme.side;
+
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.tint;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Text { text: "Graph & Message"; color: Theme.muted; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                        Text { text: "Date"; color: Theme.muted; font-size: 11px; font-weight: 600; width: 85px; }
+                        Text { text: "SHA"; color: Theme.muted; font-size: 11px; font-weight: 600; width: 55px; }
+                    }
+                }
+
+                ScrollView {
+                    content-width: self.visible-width;
+
+                    VerticalLayout {
+                        padding-left: 4px;
+                        padding-right: 14px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 0px;
+
+                        for node[idx] in root.graph-nodes: Rectangle {
+                            height: 32px;
+                            border-radius: 4px;
+                            clip: true;
+                            background: root.selected-graph-idx == idx ? Theme.pick : (touch-node.has-hover ? Theme.hover : transparent);
+                            border-width: root.selected-graph-idx == idx ? 1px : 0px;
+                            border-color: Theme.violet;
+
+                            touch-node := TouchArea {
+                                clicked => {
+                                    root.selected-graph-idx = idx;
+                                    root.select-commit(idx);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+
+                                // Visual Railway Tracks & Nodes
+                                GraphTrack {
+                                    track-col: node.track-col;
+                                    color-idx: node.color-idx;
+                                    track0: node.track0;
+                                    track1: node.track1;
+                                    track2: node.track2;
+                                    track3: node.track3;
+                                    track4: node.track4;
+                                    has-connector: node.has-connector;
+                                    connector-x: node.connector-x;
+                                    connector-w: node.connector-w;
+                                    is-merge: node.is-merge;
+                                    is-selected: root.selected-graph-idx == idx;
+                                }
+
+                                // Branch Ref Badge (if pointing to branch/HEAD)
+                                if node.ref-badge != "" : Rectangle {
+                                    height: 18px;
+                                    border-radius: 3px;
+                                    background: node.is-head ? Theme.ok-bg : Theme.tint;
+                                    border-color: node.is-head ? Theme.ok : Theme.violet;
+                                    border-width: 1px;
+                                    HorizontalLayout {
+                                        padding-left: 5px; padding-right: 5px; alignment: center;
+                                        Text { text: node.ref-badge; max-width: 110px; overflow: elide; color: node.is-head ? Theme.ok : Theme.violet; font-size: 11px; font-weight: 600; }
+                                    }
+                                }
+
+                                // Multi-branch pill (e.g. +11 branches)
+                                if node.branches-count > 1 : Rectangle {
+                                    height: 18px;
+                                    border-radius: 3px;
+                                    background: Theme.tint;
+                                    border-color: Theme.edge;
+                                    border-width: 1px;
+                                    HorizontalLayout {
+                                        padding-left: 5px; padding-right: 5px; alignment: center;
+                                        Text {
+                                            text: "+" + (node.branches-count - 1);
+                                            color: Theme.violet;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                }
+
+                                // Commit message
+                                Text {
+                                    text: node.message;
+                                    color: Theme.ink;
+                                    font-size: 12px;
+                                    font-weight: node.is-merge ? 600 : 400;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                }
+
+
+                                // Time ago
+                                Text {
+                                    text: node.time-ago;
+                                    color: Theme.muted;
+                                    font-size: 11px;
+                                    width: 85px;
+                                    overflow: elide;
+                                }
+
+                                // Short SHA badge
+                                Rectangle {
+                                    height: 18px;
+                                    border-radius: 3px;
+                                    background: Theme.tint;
+                                    HorizontalLayout {
+                                        padding-left: 5px; padding-right: 5px; alignment: center;
+                                        Text { text: node.short-sha; color: Theme.violet; font-size: 11px; font-family: "monospace"; }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.graph-nodes.length == 0 : VerticalLayout {
+                            alignment: center;
+                            padding: 30px;
+                            Text {
+                                text: root.loading ? "Loading…" : "No commits to show";
+                                color: Theme.muted;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right: Selected Commit Details & Diff Inspector (Matches Image!)
+        Rectangle {
+            horizontal-stretch: 2;
+            preferred-width: 320px;
+            min-width: 250px;
+            background: Theme.card;
+            border-color: Theme.line;
+            border-width: 1px;
+            border-radius: 4px;
+            clip: true;
+
+            if root.graph-nodes.length > 0 : VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                // Author & SHA Card Header (like VS Code Git Graph)
+                HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+
+                    // Author Initials Avatar
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 16px;
+                        background: Theme.accent;
+                        Text {
+                            text: root.graph-nodes[root.selected-graph-idx].author-initials;
+                            color: Theme.on-accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 1px;
+                        Text {
+                            text: root.graph-nodes[root.selected-graph-idx].author;
+                            color: Theme.ink;
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.graph-nodes[root.selected-graph-idx].time-ago;
+                            color: Theme.muted;
+                            font-size: 11px;
+                        }
+                    }
+
+                    // Commit SHA badge
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 3px;
+                        background: Theme.tint;
+                        HorizontalLayout {
+                            padding-left: 6px; padding-right: 6px; alignment: center;
+                            Text {
+                                text: root.graph-nodes[root.selected-graph-idx].short-sha;
+                                color: Theme.violet;
+                                font-size: 11px;
+                                font-family: "monospace";
+                            }
+                        }
+                    }
+                }
+
+                // Full Commit Message Box
+                Rectangle {
+                    background: Theme.page;
+                    border-color: Theme.tint;
+                    border-width: 1px;
+                    border-radius: 4px;
+                    VerticalLayout {
+                        padding: 8px;
+                        Text {
+                            text: root.graph-nodes[root.selected-graph-idx].message;
+                            color: Theme.ink;
+                            font-size: 12px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Branches pointing to this commit card
+                if root.graph-nodes[root.selected-graph-idx].branches-count > 0 : Rectangle {
+                    background: Theme.page;
+                    border-color: Theme.tint;
+                    border-width: 1px;
+                    border-radius: 4px;
+                    clip: true;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "" + root.graph-nodes[root.selected-graph-idx].branches-count + " Branches at this commit:";
+                                color: Theme.violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                            }
+                        }
+                        Text {
+                            text: root.graph-nodes[root.selected-graph-idx].all-branches;
+                            color: Theme.muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Action Bar: Base Next Run on this Commit
+                Btn {
+                                    text: "Start a conversation from here";
+                    primary: true;
+                    clicked => {
+                        root.start-from(root.graph-nodes[root.selected-graph-idx].short-sha);
+                    }
+                }
+
+                // Diff Stat Summary
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.graph-nodes[root.selected-graph-idx].diff-stat == "" ? "No files modified" : root.graph-nodes[root.selected-graph-idx].diff-stat;
+                        color: Theme.ok;
+                        font-size: 11px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+
+                // Diff / Patch Preview
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 90px;
+                    background: Theme.page;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: 4px;
+
+                    ScrollView {
+                        vertical-scrollbar-policy: always-on;
+                        horizontal-scrollbar-policy: as-needed;
+                        VerticalLayout {
+                            padding: 8px;
+                            Text {
+                                text: root.graph-nodes[root.selected-graph-idx].diff-preview == "" ? "No diff available for this commit" : root.graph-nodes[root.selected-graph-idx].diff-preview;
+                                color: Theme.muted;
+                                font-size: 11px;
+                                font-family: "monospace";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // VIEW MODE 1: All Branch Worktrees List
+    if root.branch-view-mode == 1 : HorizontalLayout {
+        spacing: 12px;
+        vertical-stretch: 1;
+
+        // Left: All Branches List
+        Rectangle {
+            horizontal-stretch: 3;
+            min-width: 420px;
+            background: Theme.card;
+            border-color: Theme.line;
+            border-width: 1px;
+            border-radius: 4px;
+            clip: true;
+
+            ScrollView {
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 14px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 6px;
+
+                    for br[idx] in root.branches-list: Rectangle {
+                        border-radius: 4px;
+                        background: root.selected-branch-idx == idx ? Theme.pick : (touch-br.has-hover ? Theme.hover : Theme.card);
+                        border-width: root.selected-branch-idx == idx ? 1px : 1px;
+                        border-color: root.selected-branch-idx == idx ? Theme.violet : Theme.tint;
+                        clip: true;
+
+                        touch-br := TouchArea {
+                            clicked => {
+                                root.selected-branch-idx = idx;
+                            }
+                        }
+
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                cross-axis-alignment: center;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+
+                                    Rectangle {
+                                        width: 8px; height: 8px; border-radius: 4px;
+                                        background: br.is-base ? Theme.ok : Theme.violet;
+                                    }
+
+                                    Text {
+                                        text: br.name;
+                                        color: br.is-base ? Theme.ok : Theme.ink;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: 3px;
+                                    background: Theme.tint;
+                                    HorizontalLayout {
+                                        padding-left: 6px; padding-right: 6px; alignment: center;
+                                        Text { text: br.short-sha; color: Theme.violet; font-size: 11px; font-family: "monospace"; }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: br.commit-msg;
+                                color: Theme.muted;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                Text {
+                                    text: br.is-base ? "Base Branch" : (br.has-worktree ? "Active Worktree" : "Local Branch");
+                                    color: br.is-base ? Theme.ok : (br.has-worktree ? Theme.wait : Theme.muted);
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: br.diff-summary;
+                                    color: Theme.ok;
+                                    font-size: 11px;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.branches-list.length == 0 : VerticalLayout {
+                        alignment: center;
+                        padding: 30px;
+                        Text {
+                            text: root.loading ? "Loading…" : "No branches to show";
+                            color: Theme.muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right: Selected Branch Inspector
+        Rectangle {
+            horizontal-stretch: 2;
+            preferred-width: 320px;
+            min-width: 250px;
+            background: Theme.card;
+            border-color: Theme.line;
+            border-width: 1px;
+            border-radius: 4px;
+            clip: true;
+
+            if root.branches-list.length > 0 : VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Branch: " + root.branches-list[root.selected-branch-idx].name;
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Commit " + root.branches-list[root.selected-branch-idx].short-sha + " by " + root.branches-list[root.selected-branch-idx].author + " (" + root.branches-list[root.selected-branch-idx].time-ago + ")";
+                        color: Theme.muted;
+                        font-size: 11px;
+                    }
+                }
+
+                // Worktree path badge
+                if root.branches-list[root.selected-branch-idx].has-worktree : Rectangle {
+                    background: Theme.page;
+                    border-color: Theme.tint;
+                    border-width: 1px;
+                    border-radius: 4px;
+                    VerticalLayout {
+                        padding: 6px;
+                        Text {
+                            text: "Worktree: " + root.branches-list[root.selected-branch-idx].worktree-path;
+                            color: Theme.wait;
+                            font-size: 11px;
+                            font-family: "monospace";
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Btn {
+                                    text: "Start a conversation from here";
+                    primary: true;
+                    clicked => {
+                        root.start-from(root.branches-list[root.selected-branch-idx].name);
+                    }
+                }
+
+                Text {
+                    text: "Diff vs Base Branch (" + root.branches-list[root.selected-branch-idx].diff-summary + "):";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 90px;
+                    background: Theme.page;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: 4px;
+
+                    ScrollView {
+                        vertical-scrollbar-policy: always-on;
+                        VerticalLayout {
+                            padding: 8px;
+                            Text {
+                                text: root.branches-list[root.selected-branch-idx].diff-preview == "" ? "No diff (working tree clean / identical to base)" : root.branches-list[root.selected-branch-idx].diff-preview;
+                                color: Theme.muted;
+                                font-size: 11px;
+                                font-family: "monospace";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+}

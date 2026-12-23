@@ -1,2018 +1,631 @@
-import { Button, LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { ComboBox, ListView, ScrollView, Spinner } from "std-widgets.slint";
+import { Btn, Dot, Pill, Prose, Theme } from "theme.slint";
+import { BranchItem, GitView, GraphCommitItem } from "git.slint";
+export { Theme, BranchItem, GraphCommitItem }
 
-export struct JobItem {
+export struct ThreadItem {
     id: string,
-    project: string,
+    title: string,
+    detail: string,
+    tone: string,
+}
+
+export struct TurnItem {
+    id: string,
     prompt: string,
     status: string,
+    tone: string,
+    elapsed: string,
+    live: bool,
+    stopping: bool,
+    answer: string,
+    step: string,
+    error: string,
+    changes: string,
+    patch: string,
     branch: string,
-    files_changed: int,
-    tokens: int,
-    time: string,
+    preview: string,
+    local-preview: string,
+    approval: bool,
+    retry: bool,
+    activity: string,
+    shots: [image],
 }
 
-export struct ChatItem {
-    id: string,
-    short_id: string,
-    project: string,
-    branch: string,
-    model: string,
-    prompt: string,
-    snippet: string,
-    status: string,
-    turns: int,
-    tokens: int,
-    created_at: string,
-}
+component Turn inherits VerticalLayout {
+    in property <TurnItem> turn;
+    in-out property <bool> show-activity;
+    in-out property <bool> show-patch;
+    callback stop();
+    callback decide(bool);
+    callback open(string);
+    callback stop-preview();
+    callback retry();
 
-export struct BranchItem {
-    name: string,
-    short_sha: string,
-    author: string,
-    time_ago: string,
-    commit_msg: string,
-    is_base: bool,
-    has_worktree: bool,
-    worktree_path: string,
-    diff_summary: string,
-    diff_preview: string,
-    tree_node: string,
-}
+    spacing: 12px;
+    padding-bottom: 28px;
 
-export struct GraphCommitItem {
-    sha: string,
-    short_sha: string,
-    author: string,
-    author_initials: string,
-    time_ago: string,
-    message: string,
-    ref_badge: string,
-    branches_count: int,
-    all_branches: string,
-    is_head: bool,
-    is_merge: bool,
-    track_col: int,
-    color_idx: int,
-    track0: bool,
-    track1: bool,
-    track2: bool,
-    track3: bool,
-    track4: bool,
-    has_connector: bool,
-    connector_x: int,
-    connector_w: int,
-    diff_stat: string,
-    diff_preview: string,
-}
-
-component Panel inherits Rectangle {
-    background: #232326;
-    border-width: 1px;
-    border-color: #333338;
-    border-radius: 4px;
-    clip: true;
-}
-
-component GraphTrack inherits Rectangle {
-    in property <int> track-col: 0;
-    in property <int> color-idx: 0;
-    in property <bool> track0: false;
-    in property <bool> track1: false;
-    in property <bool> track2: false;
-    in property <bool> track3: false;
-    in property <bool> track4: false;
-    in property <bool> has-connector: false;
-    in property <int> connector-x: 0;
-    in property <int> connector-w: 0;
-    in property <bool> is-merge: false;
-    in property <bool> is-selected: false;
-
-    width: 80px;
-    height: 32px;
-    clip: true;
-
-    // Track 0 (x: 10px) - Pink
-    Rectangle {
-        x: 10px; width: 2px; height: 100%;
-        background: #ec4899;
-        visible: root.track0;
-    }
-
-    // Track 1 (x: 24px) - Purple
-    Rectangle {
-        x: 24px; width: 2px; height: 100%;
-        background: #a855f7;
-        visible: root.track1;
-    }
-
-    // Track 2 (x: 38px) - Amber
-    Rectangle {
-        x: 38px; width: 2px; height: 100%;
-        background: #f59e0b;
-        visible: root.track2;
-    }
-
-    // Track 3 (x: 52px) - Sky Blue
-    Rectangle {
-        x: 52px; width: 2px; height: 100%;
-        background: #38bdf8;
-        visible: root.track3;
-    }
-
-    // Track 4 (x: 66px) - Emerald
-    Rectangle {
-        x: 66px; width: 2px; height: 100%;
-        background: #10b981;
-        visible: root.track4;
-    }
-
-    // Connector between tracks (fork or merge)
-    if root.has-connector : Rectangle {
-        x: root.connector-x * 1px;
-        y: 15px;
-        width: root.connector-w * 1px;
-        height: 2px;
-        background: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
-    }
-
-    // Selected commit glow ring
-    if root.is-selected : Rectangle {
-        x: (10px + root.track-col * 14px) - 7px;
-        y: 8px;
-        width: 16px;
-        height: 16px;
-        border-radius: 8px;
-        border-width: 2px;
-        border-color: #ffffff;
-        background: transparent;
-    }
-
-    // Regular commit dot
-    if !root.is-merge : Rectangle {
-        x: (10px + root.track-col * 14px) - 5px;
-        y: 10px;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        border-width: 2px;
-        border-color: #18181b;
-        background: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
-    }
-
-    // Merge commit bullseye (outer ring with center dot)
-    if root.is-merge : Rectangle {
-        x: (10px + root.track-col * 14px) - 6px;
-        y: 9px;
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
-        border-width: 2px;
-        border-color: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
-        background: #18181b;
-
+    HorizontalLayout {
+        alignment: end;
         Rectangle {
-            width: 4px;
-            height: 4px;
-            border-radius: 2px;
-            background: root.color-idx == 0 ? #ec4899 : (root.color-idx == 1 ? #a855f7 : (root.color-idx == 2 ? #f59e0b : (root.color-idx == 3 ? #38bdf8 : #10b981)));
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-        }
-    }
-}
-
-component VerticalSplitter inherits Rectangle {
-    width: 10px;
-    background: transparent;
-    callback moved(length);
-    callback released();
-
-    property <length> start-x: 0px;
-
-    Rectangle {
-        width: touch.pressed ? 3px : (touch.has-hover ? 2px : 1px);
-        height: parent.height;
-        x: (parent.width - self.width) / 2;
-        background: touch.pressed ? #60a5fa : (touch.has-hover ? #3b82f6 : #2e2e34);
-        border-radius: 1px;
-        animate background { duration: 120ms; }
-    }
-
-    Rectangle {
-        width: touch.pressed ? 4px : (touch.has-hover ? 4px : 3px);
-        height: 36px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 2px;
-        background: touch.pressed ? #93c5fd : (touch.has-hover ? #60a5fa : #3f3f46);
-        animate background { duration: 120ms; }
-        animate width { duration: 80ms; }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: col-resize;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                root.start-x = self.absolute-position.x + self.mouse-x;
-            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                root.released();
+            max-width: root.width * 0.85;
+            border-radius: 15px;
+            background: Theme.tint;
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                Text {
+                    text: root.turn.prompt;
+                    color: Theme.ink;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
             }
         }
-        moved => {
-            if (self.pressed) {
-                let current-x = self.absolute-position.x + self.mouse-x;
-                root.moved(current-x - root.start-x);
-                root.start-x = current-x;
-            }
-        }
-    }
-}
-
-component HorizontalSplitter inherits Rectangle {
-    height: 10px;
-    background: transparent;
-    callback moved(length);
-    callback released();
-
-    property <length> start-y: 0px;
-
-    Rectangle {
-        height: touch.pressed ? 3px : (touch.has-hover ? 2px : 1px);
-        width: parent.width;
-        y: (parent.height - self.height) / 2;
-        background: touch.pressed ? #60a5fa : (touch.has-hover ? #3b82f6 : #2e2e34);
-        border-radius: 1px;
-        animate background { duration: 120ms; }
-    }
-
-    Rectangle {
-        height: touch.pressed ? 4px : (touch.has-hover ? 4px : 3px);
-        width: 36px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: 2px;
-        background: touch.pressed ? #93c5fd : (touch.has-hover ? #60a5fa : #3f3f46);
-        animate background { duration: 120ms; }
-        animate height { duration: 80ms; }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: row-resize;
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                root.start-y = self.absolute-position.y + self.mouse-y;
-            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                root.released();
-            }
-        }
-        moved => {
-            if (self.pressed) {
-                let current-y = self.absolute-position.y + self.mouse-y;
-                root.moved(current-y - root.start-y);
-                root.start-y = current-y;
-            }
-        }
-    }
-}
-
-component ProjectRow inherits Rectangle {
-    in property <string> name;
-    in property <string> subtitle;
-    in property <bool> selected: false;
-    callback clicked;
-
-    height: 56px;
-    border-radius: 4px;
-    background: selected ? #26364d : touch.has-hover ? #303036 : #1c1c20;
-    border-width: 1px;
-    border-color: selected ? #3b82f6 : #2e2e34;
-    animate background { duration: 120ms; }
-
-    touch := TouchArea {
-        clicked => { root.clicked(); }
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
         spacing: 10px;
-        alignment: start;
-
-        Rectangle {
-            width: 8px;
-            height: 8px;
-            border-radius: 4px;
-            background: root.selected ? #38bdf8 : #64748b;
-            y: (parent.height - self.height) / 2;
+        Text {
+            text: "Tether";
+            color: Theme.ink;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
         }
-
         VerticalLayout {
             alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.name;
-                color: root.selected ? #f4f4f5 : #d4d4d8;
-                font-size: 13px;
-                font-weight: root.selected ? 600 : 500;
+            Pill { text: root.turn.status; tone: root.turn.tone; }
+        }
+        Text {
+            text: root.turn.elapsed;
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.turn.live: Btn {
+            text: root.turn.stopping ? "Stopping…" : "Stop";
+            enabled: !root.turn.stopping;
+            clicked => { root.stop(); }
+        }
+    }
+
+    if root.turn.answer != "": Prose {
+        text: root.turn.answer;
+        font-size: 14px;
+    }
+
+    if root.turn.live: HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Spinner { width: 16px; height: 16px; indeterminate: true; }
+        Text {
+            text: root.turn.step;
+            color: Theme.muted;
+            font-size: 13px;
+            overflow: elide;
+            max-width: root.width - 40px;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.turn.error != "": Rectangle {
+        border-radius: 12px;
+        background: Theme.bad-bg;
+        VerticalLayout {
+            padding: 14px;
+            Prose { text: root.turn.error; color: Theme.bad; font-size: 13px; }
+        }
+    }
+
+    if root.turn.shots.length > 0: HorizontalLayout {
+        alignment: start;
+        spacing: 12px;
+        for shot in root.turn.shots: Rectangle {
+            width: 148px;
+            height: 148px * shot.height / max(shot.width, 1);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.edge;
+            clip: true;
+            Image { source: shot; width: 100%; height: 100%; image-fit: contain; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open(root.turn.local-preview); }
             }
+        }
+    }
+
+    if root.turn.local-preview != "": HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Btn { text: "Open preview"; clicked => { root.open(root.turn.local-preview); } }
+        if root.turn.preview != "": Btn { text: "Open public link"; clicked => { root.open(root.turn.preview); } }
+        Btn { text: "Stop preview"; quiet: true; clicked => { root.stop-preview(); } }
+    }
+
+    if root.turn.approval: Rectangle {
+        border-radius: 15px;
+        background: Theme.wait-bg;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 14px;
             Text {
-                text: root.subtitle;
-                color: #a1a1aa;
-                font-size: 11px;
+                text: "Push this change? It goes to a new branch on origin. Your main branch stays as it is.";
+                color: Theme.ink;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 10px;
+                Btn { text: "Push branch"; primary: true; clicked => { root.decide(true); } }
+                Btn { text: "Keep local"; clicked => { root.decide(false); } }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        if root.turn.changes != "": Btn {
+            text: (root.show-patch ? "Hide " : "") + root.turn.changes;
+            quiet: true;
+            clicked => { root.show-patch = !root.show-patch; }
+        }
+        Btn {
+            text: root.show-activity ? "Hide activity" : "Activity";
+            quiet: true;
+            clicked => { root.show-activity = !root.show-activity; }
+        }
+        if root.turn.retry: Btn { text: "Try again"; quiet: true; clicked => { root.retry(); } }
+    }
+
+    if root.show-patch && root.turn.changes != "": Rectangle {
+        border-radius: 10px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.line;
+        clip: true;
+        VerticalLayout {
+            padding: 12px;
+            Prose { text: root.turn.patch + "\n\n" + root.turn.branch; font-family: "monospace"; font-size: 12px; }
+        }
+    }
+    if root.show-activity: Rectangle {
+        border-radius: 10px;
+        background: #302c37;
+        clip: true;
+        VerticalLayout {
+            padding: 12px;
+            Prose {
+                text: root.turn.activity == "" ? "Nothing recorded yet." : root.turn.activity;
+                color: #ece7ef;
+                selection-background-color: #5f4a78;
+                selection-foreground-color: #ffffff;
+                font-family: "monospace";
+                font-size: 12px;
             }
         }
     }
 }
 
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+    height: 34px;
+    border-radius: 9px;
+    background: root.active ? Theme.pick : touch.has-hover ? Theme.hover : transparent;
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text {
+            text: root.text;
+            color: root.active ? Theme.ink : Theme.muted;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    in property <string> tone;
+    spacing: 12px;
+    Text { text: root.name; color: Theme.muted; font-size: 13px; width: 130px; }
+    if root.tone != "": VerticalLayout { padding-top: 5px; alignment: start; Dot { tone: root.tone; } }
+    Text { text: root.value; color: Theme.ink; font-size: 13px; wrap: word-wrap; horizontal-stretch: 1; }
+}
+
 export component AppWindow inherits Window {
-    title: "Tether Studio · Linux Agent Relay";
+    title: "Tether";
+    icon: @image-url("icon.svg");
     preferred-width: 1180px;
     preferred-height: 760px;
-    min-width: 840px;
+    min-width: 860px;
     min-height: 540px;
-    background: #18181b;
-    default-font-size: 13px;
+    background: Theme.page;
+    default-font-size: 14px;
 
-    init => { Palette.color-scheme = ColorScheme.dark; }
+    in-out property <int> tab: 0;
+    // Keeps the chat column at a readable width, beside the 271px sidebar.
+    property <length> gutter: max(24px, (root.width - 271px - 780px) / 2);
+    // Daemon
+    in property <bool> connected;
+    // True once the first connection attempt has an answer.
+    in property <bool> settled;
+    in property <string> device;
+    in property <string> version;
+    in property <string> agent-version;
+    in property <string> phone;
+    in property <string> phone-tone;
+    in property <string> selftest;
+    in-out property <string> notice;
+    // Conversations
+    in property <[string]> projects;
+    in-out property <string> project;
+    in property <[ThreadItem]> threads;
+    in property <string> thread;
+    in property <string> thread-title;
+    in property <string> hint;
+    in property <[TurnItem]> turns;
+    in property <bool> project-locked;
+    in property <bool> busy;
+    in-out property <string> base;
+    in-out property <string> effort: "medium";
+    // Git
+    in property <bool> git-loading;
+    in property <[BranchItem]> branches;
+    in-out property <[GraphCommitItem]> commits;
 
-    in-out property <length> queue-width: 230px;
-    in-out property <length> bottom-height: 190px;
-    in-out property <int> active-tab: 0;
-    in-out property <string> selected-project: "test-repo";
-    in-out property <string> prompt-input: "In index.html, update nav background to '#2563eb' and change heading";
-    in-out property <string> console-logs: "Tether daemon initialized. Ready for local sandbox execution.\nAll sandbox security limits active (bwrap + cgroups).\n";
-    in-out property <bool> is-running: false;
-    in-out property <string> selftest-status: "Ready to run security selftest.";
-    in-out property <[JobItem]> jobs-list: [
-        {
-            id: "YBx3xJue",
-            project: "test-repo",
-            prompt: "Change the h2 title in index.html to 'Tether AI Live Preview Success!'",
-            status: "SUCCESS",
-            branch: "tether/YBx3xJue",
-            files_changed: 1,
-            tokens: 2827,
-            time: "10m ago"
-        },
-        {
-            id: "VlofZNk1",
-            project: "test-repo",
-            prompt: "add a new md file contian i love you sandali",
-            status: "SUCCESS",
-            branch: "tether/VlofZNk1",
-            files_changed: 1,
-            tokens: 3105,
-            time: "40m ago"
-        }
-    ];
-
-    in-out property <string> active-chat-id: "New Chat (fresh)";
-    in-out property <[ChatItem]> chats-list: [];
-    in-out property <int> selected-chat-idx: 0;
-    in-out property <[BranchItem]> branches-list: [];
-    in-out property <int> selected-branch-idx: 0;
-    in-out property <[GraphCommitItem]> graph-nodes: [];
-    in-out property <int> selected-graph-idx: 0;
-    in-out property <string> git-graph-text: "* Loading multi-branch git graph...";
-    in-out property <string> base-branch-override: "";
-    in-out property <int> branch-view-mode: 0;
-
-    callback trigger-run(string, string);
-    callback trigger-new-chat(string);
+    callback select-thread(string);
     callback select-project(string);
-    callback trigger-selftest();
-    callback resume-chat(string, string);
-    callback checkout-branch(string, string);
-    callback select-graph-commit(int);
-    callback refresh-branches();
-    callback refresh-chats();
+    callback send(string);
+    callback stop(string);
+    callback decide(string, bool);
+    callback retry(string);
+    callback stop-preview(string);
+    callback open-url(string);
+    callback start-daemon();
+    callback run-selftest();
+    callback refresh-git();
+    callback select-commit(int);
 
-    public function scroll-activity-to-bottom() {
-        activity-scroll.content-y = min(0px, activity-scroll.visible-height - activity-scroll.content-height);
-    }
+    public function clear-prompt() { prompt.text = ""; }
 
-    VerticalLayout {
-        padding: 0;
-        spacing: 0;
-
-        // 1. Top Header Bar (matches Crawler Studio)
+    HorizontalLayout {
+        // Conversations
         Rectangle {
-            height: 58px;
-            background: #202024;
-
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+            width: 270px;
+            background: Theme.side;
+            VerticalLayout {
+                padding: 16px;
                 spacing: 14px;
-                cross-axis-alignment: center;
-
-                // Webapp Brand Icon
-                Image {
-                    source: @image-url("icon.svg");
-                    width: 32px;
-                    height: 30px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Image { source: @image-url("icon.svg"); width: 34px; height: 32px; }
+                    Text { text: "Tether"; color: Theme.ink; font-size: 20px; font-weight: 700; vertical-alignment: center; }
                 }
-
-                Text {
-                    text: "Tether Studio";
-                    color: #f4f4f5;
-                    font-size: 17px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+                Btn {
+                    text: "New conversation";
+                    min-height: 38px;
+                    clicked => {
+                        root.tab = 0;
+                        root.base = "";
+                        root.select-thread("");
+                        prompt.focus();
+                    }
                 }
-
-                Rectangle {
-                    width: 1px;
-                    height: 20px;
-                    background: #3f3f46;
-                }
-
-                Text {
-                    text: "Autonomous Agent Sandbox & Mobile Relay";
-                    color: #a1a1aa;
+                if root.threads.length == 0: Text {
+                    text: "Your conversations will appear here.";
+                    color: Theme.muted;
                     font-size: 13px;
+                    wrap: word-wrap;
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for item in root.threads: Rectangle {
+                        height: 54px;
+                        border-radius: 9px;
+                        background: item.id == root.thread && root.tab == 0 ? Theme.pick : row.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: item.title + ", " + item.detail;
+                        accessible-action-default => { root.tab = 0; root.select-thread(item.id); }
+                        row := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.tab = 0; root.select-thread(item.id); }
+                        }
+                        HorizontalLayout {
+                            padding: 9px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Dot { tone: item.tone; opacity: item.tone == "" ? 0.4 : 1; }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: item.title; color: Theme.ink; font-size: 13px; overflow: elide; min-width: 0px; }
+                                Text { text: item.detail; color: Theme.muted; font-size: 11px; overflow: elide; min-width: 0px; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; Dot { tone: root.connected ? root.phone-tone : "bad"; } }
+                    Text {
+                        text: root.connected ? root.phone : "Daemon not running";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                height: 56px;
+                padding: 11px;
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 6px;
+                Text {
+                    text: root.tab == 0 ? root.thread-title : root.tab == 1 ? "Git" : "This computer";
+                    color: Theme.ink;
+                    font-size: 14px;
+                    font-weight: 600;
+                    overflow: elide;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
-                    overflow: elide;
                     min-width: 0px;
                 }
-
-                // Status Indicator
-                Rectangle {
-                    height: 30px;
-                    border-radius: 4px;
-                    background: #1c1c20;
-                    border-width: 1px;
-                    border-color: #333338;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 12px;
-                        spacing: 8px;
-                        alignment: center;
-
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: #4ade80;
-                            y: (parent.height - self.height) / 2;
-                        }
-
-                        Text {
-                            text: "Daemon Online · fedora-workstation";
-                            color: #4ade80;
-                            font-size: 12px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                Button {
-                    height: 30px;
-                    text: "🛡️ Selftest";
-                    clicked => {
-                        root.trigger-selftest();
-                    }
-                }
+                Tab { text: "Chat"; active: root.tab == 0; clicked => { root.tab = 0; } }
+                Tab { text: "Git"; active: root.tab == 1; clicked => { root.tab = 1; root.refresh-git(); } }
+                Tab { text: "System"; active: root.tab == 2; clicked => { root.tab = 2; } }
             }
-        }
-
-        // 2. Middle Main Workspace (Split into Left Project Panel & Right Tab Content)
-        HorizontalLayout {
-            vertical-stretch: 1;
-            min-height: 260px;
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 12px;
-            padding-bottom: 0px;
-            spacing: 0px;
-
-            // Left Sidebar: Projects
-            Panel {
-                width: root.queue-width;
-
-                VerticalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    padding-top: 14px;
-                    padding-bottom: 14px;
-                    spacing: 10px;
-
-                    HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: "Configured Projects";
-                            color: #f4f4f5;
-                            font-weight: 600;
-                            font-size: 14px;
-                        }
-                        Text {
-                            text: "3 Active";
-                            color: #60a5fa;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    Text {
-                        text: "Select repository target for isolated sandbox runs";
-                        color: #a1a1aa;
-                        font-size: 11px;
-                    }
-
-                    VerticalLayout {
-                        spacing: 6px;
-
-                        ProjectRow {
-                            name: "test-repo";
-                            subtitle: "tether-test-repo · main";
-                            selected: root.selected-project == "test-repo";
-                            clicked => {
-                                root.selected-project = "test-repo";
-                                root.select-project("test-repo");
-                            }
-                        }
-
-                        ProjectRow {
-                            name: "srilankabusiness.lk";
-                            subtitle: "Next.js App · main";
-                            selected: root.selected-project == "srilankabusiness.lk";
-                            clicked => {
-                                root.selected-project = "srilankabusiness.lk";
-                                root.select-project("srilankabusiness.lk");
-                            }
-                        }
-
-                        ProjectRow {
-                            name: "construction.lk";
-                            subtitle: "Next.js App · main";
-                            selected: root.selected-project == "construction.lk";
-                            clicked => {
-                                root.selected-project = "construction.lk";
-                                root.select-project("construction.lk");
-                            }
-                        }
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
-
-                    // Sandbox Security Spec Card
-                    Rectangle {
-                        background: #1c1c20;
-                        border-color: #333338;
-                        border-width: 1px;
-                        border-radius: 4px;
-
-                        VerticalLayout {
-                            padding: 10px;
-                            spacing: 4px;
-
-                            Text {
-                                text: "🔒 Sandbox Isolation";
-                                color: #d4d4d8;
-                                font-weight: 600;
-                                font-size: 11px;
-                            }
-                            Text {
-                                text: "• Backend: Bubblewrap (bwrap)\n• Network: Shared\n• D-Bus Secret Auth: Mounted\n• ~/.ssh & Root: Read-Protected";
-                                color: #a1a1aa;
-                                font-size: 10px;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Draggable Vertical Splitter
-            VerticalSplitter {
-                moved(delta) => {
-                    root.queue-width = max(180px, min(root.width - 400px, root.queue-width + delta));
-                }
-            }
-
-            // Right Main Panel
-            Panel {
-                horizontal-stretch: 1;
-
-                VerticalLayout {
-                    padding: 14px;
-                    spacing: 10px;
-
-                    // Tab Navigation Bar
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: 6px;
-
-                        Button {
-                            text: "⚡ Run";
-                            primary: root.active-tab == 0;
-                            clicked => { root.active-tab = 0; }
-                        }
-
-                        Button {
-                            text: "💬 AGY Chats (" + root.chats-list.length + ")";
-                            primary: root.active-tab == 1;
-                            clicked => {
-                                root.active-tab = 1;
-                                root.refresh-chats();
-                            }
-                        }
-
-                        Button {
-                            text: "🌿 Branches (" + root.branches-list.length + ")";
-                            primary: root.active-tab == 2;
-                            clicked => {
-                                root.active-tab = 2;
-                                root.refresh-branches();
-                            }
-                        }
-
-                        Button {
-                            text: "📊 Dashboard";
-                            primary: root.active-tab == 3;
-                            clicked => { root.active-tab = 3; }
-                        }
-
-                        Button {
-                            text: "📋 History";
-                            primary: root.active-tab == 4;
-                            clicked => { root.active-tab = 4; }
-                        }
-
-                        Button {
-                            text: "🛡️ Sandbox";
-                            primary: root.active-tab == 5;
-                            clicked => { root.active-tab = 5; }
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-
-                    Rectangle { height: 1px; background: #333338; }
-
-                    // TAB 0: Run in Sandbox
-                    if root.active-tab == 0 : VerticalLayout {
-                        spacing: 12px;
-                        vertical-stretch: 1;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-
-                            HorizontalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                spacing: 10px;
-                                alignment: start;
-
-                                Text {
-                                    text: "Dispatch Task on [" + root.selected-project + "]";
-                                    color: #f4f4f5;
-                                    font-size: 16px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-
-                                // Active Chat Badge
-                                Rectangle {
-                                    height: 24px;
-                                    border-radius: 4px;
-                                    background: root.active-chat-id == "New Chat (fresh)" ? #2a2415 : #182230;
-                                    border-width: 1px;
-                                    border-color: root.active-chat-id == "New Chat (fresh)" ? #b45309 : #2563eb;
-
-                                    HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
-                                        spacing: 6px;
-                                        alignment: center;
-
-                                        Rectangle {
-                                            width: 6px;
-                                            height: 6px;
-                                            border-radius: 3px;
-                                            background: root.active-chat-id == "New Chat (fresh)" ? #fbbf24 : #38bdf8;
-                                            y: (parent.height - self.height) / 2;
-                                        }
-
-                                        Text {
-                                            text: root.active-chat-id == "New Chat (fresh)" ? "New Chat (fresh)" : "Chat: " + root.active-chat-id;
-                                            color: root.active-chat-id == "New Chat (fresh)" ? #fcd34d : #93c5fd;
-                                            font-size: 11px;
-                                            font-weight: 500;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                        }
-                                    }
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: end;
-
-                                Button {
-                                    height: 28px;
-                                    text: "➕ New Chat";
-                                    enabled: !root.is-running;
-                                    clicked => {
-                                        root.trigger-new-chat(root.selected-project);
-                                    }
-                                }
-                            }
-                        }
-
-                        // Instruction Input Card
-                        Rectangle {
-                            background: #1c1c20;
-                            border-color: #333338;
-                            border-width: 1px;
-                            border-radius: 4px;
-
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-
-                                Text {
-                                    text: "Instruction Prompt:";
-                                    color: #d4d4d8;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                }
-
-                                LineEdit {
-                                    text <=> root.prompt-input;
-                                    placeholder-text: "e.g. In index.html, update the nav background to '#2563eb'...";
-                                    height: 36px;
-                                    enabled: !root.is-running;
-                                    accepted => {
-                                        if (!root.is-running) {
-                                            root.trigger-run(root.selected-project, root.prompt-input);
-                                        }
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 10px;
-                                    Rectangle { horizontal-stretch: 1; }
-
-                                    Button {
-                                        height: 32px;
-                                        text: root.is-running ? "Running in Sandbox..." : "▶ Execute in Sandbox";
-                                        primary: true;
-                                        enabled: !root.is-running;
-                                        clicked => {
-                                            root.trigger-run(root.selected-project, root.prompt-input);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Quick Presets
-                        VerticalLayout {
-                            spacing: 6px;
-                            Text {
-                                text: "Quick Presets:";
-                                color: #a1a1aa;
-                                font-size: 11px;
-                                font-weight: 600;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 8px;
-
-                                Button {
-                                    height: 28px;
-                                    text: "Index Title Update";
-                                    clicked => {
-                                        root.prompt-input = "In index.html, change background color of body to '#0f172a' and update heading to 'Tether AI Studio'";
-                                    }
-                                }
-
-                                Button {
-                                    height: 28px;
-                                    text: "Add Documentation Note";
-                                    clicked => {
-                                        root.prompt-input = "Create a new file notes.md containing project instructions";
-                                    }
-                                }
-
-                                Button {
-                                    height: 28px;
-                                    text: "Format & Check Lint";
-                                    clicked => {
-                                        root.prompt-input = "Inspect files and ensure valid markdown and clean syntax";
-                                    }
-                                }
-
-                                Button {
-                                    height: 28px;
-                                    text: "🔄 Start New Chat";
-                                    clicked => {
-                                        root.prompt-input = "Hey create a new chat";
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle { vertical-stretch: 1; }
-                    }
-
-                    // TAB 1: AGY Chats & Sessions
-                    if root.active-tab == 1 : VerticalLayout {
-                        spacing: 10px;
-                        vertical-stretch: 1;
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: space-between;
-                            Text {
-                                text: "Antigravity Chat Sessions & Conversation Inspector";
-                                color: #f4f4f5;
-                                font-size: 16px;
-                                font-weight: 600;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                            }
-                            Button {
-                                height: 26px;
-                                text: "🔄 Refresh Chats";
-                                clicked => { root.refresh-chats(); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 12px;
-                            vertical-stretch: 1;
-
-                            // Left: Chats List
-                            Rectangle {
-                                preferred-width: 260px;
-                                min-width: 200px;
-                                max-width: 300px;
-                                background: #1c1c20;
-                                border-color: #333338;
-                                border-width: 1px;
-                                border-radius: 4px;
-                                clip: true;
-
-                                ScrollView {
-                                    vertical-scrollbar-policy: always-on;
-
-                                    VerticalLayout {
-                                        padding: 8px;
-                                        spacing: 6px;
-
-                                        for chat[idx] in root.chats-list: Rectangle {
-                                            height: 76px;
-                                            border-radius: 4px;
-                                            clip: true;
-                                            background: root.selected-chat-idx == idx ? #26364d : (touch-chat.has-hover ? #2a2a30 : #232326);
-                                            border-width: 1px;
-                                            border-color: root.selected-chat-idx == idx ? #3b82f6 : #333338;
-                                            animate background { duration: 100ms; }
-
-                                            touch-chat := TouchArea {
-                                                clicked => {
-                                                    root.selected-chat-idx = idx;
-                                                }
-                                            }
-
-                                            VerticalLayout {
-                                                padding: 8px;
-                                                spacing: 4px;
-
-                                                HorizontalLayout {
-                                                    alignment: space-between;
-
-                                                    HorizontalLayout {
-                                                        spacing: 6px;
-                                                        alignment: center;
-                                                        Rectangle {
-                                                            width: 6px; height: 6px; border-radius: 3px;
-                                                            background: #38bdf8;
-                                                        }
-                                                        Text {
-                                                            text: chat.short-id;
-                                                            color: #38bdf8;
-                                                            font-size: 11px;
-                                                            font-weight: 600;
-                                                            font-family: "monospace";
-                                                        }
-                                                    }
-
-                                                    Text {
-                                                        text: chat.model;
-                                                        color: #a1a1aa;
-                                                        font-size: 10px;
-                                                    }
-                                                }
-
-                                                Text {
-                                                    text: chat.snippet;
-                                                    color: #f4f4f5;
-                                                    font-size: 12px;
-                                                    overflow: elide;
-                                                }
-
-                                                HorizontalLayout {
-                                                    alignment: space-between;
-                                                    Text {
-                                                        text: chat.project + " · " + chat.branch;
-                                                        color: #94a3b8;
-                                                        font-size: 10px;
-                                                    }
-                                                    Text {
-                                                        text: chat.turns + " steps · " + chat.tokens + " tok";
-                                                        color: #a1a1aa;
-                                                        font-size: 10px;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Right: Chat Inspector
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                background: #1c1c20;
-                                border-color: #333338;
-                                border-width: 1px;
-                                border-radius: 4px;
-
-                                if root.chats-list.length > 0 : VerticalLayout {
-                                    padding: 14px;
-                                    spacing: 12px;
-
-                                    Text {
-                                        text: "Conversation Details & Session Inspector";
-                                        color: #f4f4f5;
-                                        font-size: 14px;
-                                        font-weight: 600;
-                                    }
-
-                                    // Full ID & Resume Action Bar
-                                    Rectangle {
-                                        background: #232326;
-                                        border-color: #3b82f6;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-                                        height: 52px;
-
-                                        HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 12px;
-                                            spacing: 10px;
-                                            alignment: space-between;
-                                            cross-axis-alignment: center;
-
-                                            VerticalLayout {
-                                                horizontal-stretch: 1;
-                                                min-width: 0px;
-                                                alignment: center;
-                                                spacing: 2px;
-                                                Text {
-                                                    text: "Full Chat Session UUID:";
-                                                    color: #a1a1aa;
-                                                    font-size: 10px;
-                                                }
-                                                Text {
-                                                    text: root.chats-list[root.selected-chat-idx].id;
-                                                    color: #38bdf8;
-                                                    font-size: 12px;
-                                                    font-family: "monospace";
-                                                    font-weight: 600;
-                                                    overflow: elide;
-                                                }
-                                            }
-
-                                            Button {
-                                                height: 30px;
-                                                text: "▶ Resume Chat";
-                                                primary: true;
-                                                clicked => {
-                                                    root.resume-chat(
-                                                        root.selected-project,
-                                                        root.chats-list[root.selected-chat-idx].id
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Metadata Grid
-                                    HorizontalLayout {
-                                        spacing: 10px;
-
-                                        Rectangle {
-                                            horizontal-stretch: 1; height: 60px;
-                                            background: #232326; border-radius: 4px; border-width: 1px; border-color: #333338;
-                                            VerticalLayout {
-                                                padding: 8px; alignment: space-between;
-                                                Text { text: "Associated Project"; color: #a1a1aa; font-size: 10px; }
-                                                Text { text: root.chats-list[root.selected-chat-idx].project; color: #f4f4f5; font-size: 13px; font-weight: 600; }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            horizontal-stretch: 1; height: 60px;
-                                            background: #232326; border-radius: 4px; border-width: 1px; border-color: #333338;
-                                            VerticalLayout {
-                                                padding: 8px; alignment: space-between;
-                                                Text { text: "Topic Branch"; color: #a1a1aa; font-size: 10px; }
-                                                Text { text: root.chats-list[root.selected-chat-idx].branch; color: #60a5fa; font-size: 12px; font-weight: 600; overflow: elide; }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            horizontal-stretch: 1; height: 60px;
-                                            background: #232326; border-radius: 4px; border-width: 1px; border-color: #333338;
-                                            VerticalLayout {
-                                                padding: 8px; alignment: space-between;
-                                                Text { text: "Model & Steps"; color: #a1a1aa; font-size: 10px; }
-                                                Text { text: root.chats-list[root.selected-chat-idx].model + " (" + root.chats-list[root.selected-chat-idx].turns + " steps)"; color: #4ade80; font-size: 12px; font-weight: 600; }
-                                            }
-                                        }
-                                    }
-
-                                    // Full Prompt Box
-                                    Text {
-                                        text: "Initial Request / Turn Prompt:";
-                                        color: #d4d4d8;
-                                        font-size: 12px;
-                                        font-weight: 500;
-                                    }
-
-                                    Rectangle {
-                                        vertical-stretch: 1;
-                                        background: #18181b;
-                                        border-color: #333338;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-
-                                        ScrollView {
-                                            VerticalLayout {
-                                                padding: 10px;
-                                                Text {
-                                                    text: root.chats-list[root.selected-chat-idx].prompt;
-                                                    color: #e4e4e7;
-                                                    font-size: 12px;
-                                                    font-family: "monospace";
-                                                    wrap: word-wrap;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if root.chats-list.length == 0 : VerticalLayout {
-                                    alignment: center;
-                                    Text {
-                                        text: "No Antigravity conversations discovered yet.\nRun a prompt in Sandbox or dispatch from mobile to begin.";
-                                        color: #71717a;
-                                        font-size: 13px;
-                                        horizontal-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // TAB 2: Visual Git Graph & Branching DAG (Matches VS Code Git Graph)
-                    if root.active-tab == 2 : VerticalLayout {
-                        spacing: 10px;
-                        vertical-stretch: 1;
-
-                        // Top header with View Mode Selector (Commit Graph vs All Branch Worktrees)
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: space-between;
-                            cross-axis-alignment: center;
-
-                            HorizontalLayout {
-                                spacing: 12px;
-                                alignment: start;
-                                cross-axis-alignment: center;
-
-                                Text {
-                                    text: "Git Branches & DAG for [" + root.selected-project + "]";
-                                    color: #f4f4f5;
-                                    font-size: 15px;
-                                    font-weight: 700;
-                                }
-
-                                // View Mode Selector
-                                Rectangle {
-                                    height: 28px;
-                                    background: #141417;
-                                    border-radius: 4px;
-                                    border-width: 1px;
-                                    border-color: #333338;
-
-                                    HorizontalLayout {
-                                        padding: 2px;
-                                        spacing: 2px;
-
-                                        Rectangle {
-                                            border-radius: 3px;
-                                            background: root.branch-view-mode == 0 ? #27272a : transparent;
-                                            HorizontalLayout {
-                                                padding-left: 10px; padding-right: 10px; alignment: center;
-                                                Text {
-                                                    text: "🛤️ Commit Graph (" + root.graph-nodes.length + " commits)";
-                                                    color: root.branch-view-mode == 0 ? #38bdf8 : #71717a;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                }
-                                            }
-                                            TouchArea { clicked => { root.branch-view-mode = 0; } }
-                                        }
-
-                                        Rectangle {
-                                            border-radius: 3px;
-                                            background: root.branch-view-mode == 1 ? #27272a : transparent;
-                                            HorizontalLayout {
-                                                padding-left: 10px; padding-right: 10px; alignment: center;
-                                                Text {
-                                                    text: "🌿 All Branches (" + root.branches-list.length + " worktrees)";
-                                                    color: root.branch-view-mode == 1 ? #4ade80 : #71717a;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                }
-                                            }
-                                            TouchArea { clicked => { root.branch-view-mode = 1; } }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Button {
-                                height: 26px;
-                                text: "🔄 Refresh";
-                                clicked => { root.refresh-branches(); }
-                            }
-                        }
-
-                        // VIEW MODE 0: Split pane: Left = Visual Graph List, Right = Commit Inspector & Diff
-                        if root.branch-view-mode == 0 : HorizontalLayout {
-                            spacing: 12px;
-                            vertical-stretch: 1;
-
-                            // Left: Visual Railway Git Graph List
-                            Rectangle {
-                                horizontal-stretch: 3;
-                                min-width: 420px;
-                                background: #16161a;
-                                border-color: #333338;
-                                border-width: 1px;
-                                border-radius: 4px;
-                                clip: true;
-
-                                VerticalLayout {
-                                    // Column Header Bar
-                                    Rectangle {
-                                        height: 26px;
-                                        background: #1c1c22;
-
-                                        Rectangle {
-                                            y: parent.height - 1px;
-                                            height: 1px;
-                                            background: #27272a;
-                                        }
-
-                                        HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 12px;
-                                            spacing: 8px;
-                                            cross-axis-alignment: center;
-
-                                            Text { text: "Graph & Message"; color: #71717a; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
-                                            Text { text: "Author"; color: #71717a; font-size: 11px; font-weight: 600; width: 110px; }
-                                            Text { text: "Date"; color: #71717a; font-size: 11px; font-weight: 600; width: 75px; }
-                                            Text { text: "SHA"; color: #71717a; font-size: 11px; font-weight: 600; width: 55px; }
-                                        }
-                                    }
-
-                                    ScrollView {
-                                        vertical-scrollbar-policy: always-on;
-
-                                        VerticalLayout {
-                                            padding: 4px;
-                                            spacing: 2px;
-
-                                            for node[idx] in root.graph-nodes: Rectangle {
-                                                height: 32px;
-                                                border-radius: 4px;
-                                                clip: true;
-                                                background: root.selected-graph-idx == idx ? #202b3d : (touch-node.has-hover ? #1f1f26 : transparent);
-                                                border-width: root.selected-graph-idx == idx ? 1px : 0px;
-                                                border-color: #3b82f6;
-
-                                                touch-node := TouchArea {
-                                                    clicked => {
-                                                        root.selected-graph-idx = idx;
-                                                        root.select-graph-commit(idx);
-                                                    }
-                                                }
-
-                                                HorizontalLayout {
-                                                    padding-left: 4px;
-                                                    padding-right: 8px;
-                                                    spacing: 6px;
-                                                    cross-axis-alignment: center;
-
-                                                    // Visual Railway Tracks & Nodes
-                                                    GraphTrack {
-                                                        track-col: node.track-col;
-                                                        color-idx: node.color-idx;
-                                                        track0: node.track0;
-                                                        track1: node.track1;
-                                                        track2: node.track2;
-                                                        track3: node.track3;
-                                                        track4: node.track4;
-                                                        has-connector: node.has-connector;
-                                                        connector-x: node.connector-x;
-                                                        connector-w: node.connector-w;
-                                                        is-merge: node.is-merge;
-                                                        is-selected: root.selected-graph-idx == idx;
-                                                    }
-
-                                                    // Branch Ref Badge (if pointing to branch/HEAD)
-                                                    if node.ref-badge != "" : Rectangle {
-                                                        height: 18px;
-                                                        border-radius: 3px;
-                                                        background: node.is-head ? #14532d : #1e293b;
-                                                        border-color: node.is-head ? #22c55e : #3b82f6;
-                                                        border-width: 1px;
-                                                        HorizontalLayout {
-                                                            padding-left: 5px; padding-right: 5px; alignment: center;
-                                                            Text { text: node.ref-badge; color: node.is-head ? #4ade80 : #60a5fa; font-size: 10px; font-weight: 600; }
-                                                        }
-                                                    }
-
-                                                    // Multi-branch pill (e.g. +11 branches)
-                                                    if node.branches-count > 1 : Rectangle {
-                                                        height: 18px;
-                                                        border-radius: 3px;
-                                                        background: #312e81;
-                                                        border-color: #6366f1;
-                                                        border-width: 1px;
-                                                        HorizontalLayout {
-                                                            padding-left: 5px; padding-right: 5px; alignment: center;
-                                                            Text {
-                                                                text: "+" + (node.branches-count - 1) + " branches";
-                                                                color: #c7d2fe;
-                                                                font-size: 10px;
-                                                                font-weight: 600;
-                                                            }
-                                                        }
-                                                    }
-
-                                                    // Commit message
-                                                    Text {
-                                                        text: node.message;
-                                                        color: #f4f4f5;
-                                                        font-size: 12px;
-                                                        font-weight: node.is-merge ? 600 : 400;
-                                                        overflow: elide;
-                                                        horizontal-stretch: 1;
-                                                        min-width: 80px;
-                                                    }
-
-                                                    // Author
-                                                    Text {
-                                                        text: node.author;
-                                                        color: #94a3b8;
-                                                        font-size: 11px;
-                                                        overflow: elide;
-                                                        width: 110px;
-                                                    }
-
-                                                    // Time ago
-                                                    Text {
-                                                        text: node.time-ago;
-                                                        color: #64748b;
-                                                        font-size: 10px;
-                                                        width: 75px;
-                                                        overflow: elide;
-                                                    }
-
-                                                    // Short SHA badge
-                                                    Rectangle {
-                                                        height: 18px;
-                                                        border-radius: 3px;
-                                                        background: #27272a;
-                                                        HorizontalLayout {
-                                                            padding-left: 5px; padding-right: 5px; alignment: center;
-                                                            Text { text: node.short-sha; color: #38bdf8; font-size: 10px; font-family: "monospace"; }
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            if root.graph-nodes.length == 0 : VerticalLayout {
-                                                alignment: center;
-                                                padding: 30px;
-                                                Text {
-                                                    text: "Loading visual git commit graph...";
-                                                    color: #71717a;
-                                                    font-size: 13px;
-                                                    horizontal-alignment: center;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Right: Selected Commit Details & Diff Inspector (Matches Image!)
-                            Rectangle {
-                                horizontal-stretch: 2;
-                                preferred-width: 320px;
-                                min-width: 250px;
-                                background: #1c1c20;
-                                border-color: #333338;
-                                border-width: 1px;
-                                border-radius: 4px;
-                                clip: true;
-
-                                if root.graph-nodes.length > 0 : VerticalLayout {
-                                    padding: 12px;
-                                    spacing: 8px;
-
-                                    // Author & SHA Card Header (like VS Code Git Graph)
-                                    HorizontalLayout {
-                                        spacing: 10px;
-                                        cross-axis-alignment: center;
-
-                                        // Author Initials Avatar
-                                        Rectangle {
-                                            width: 32px;
-                                            height: 32px;
-                                            border-radius: 16px;
-                                            background: #4338ca;
-                                            Text {
-                                                text: root.graph-nodes[root.selected-graph-idx].author-initials;
-                                                color: #ffffff;
-                                                font-size: 11px;
-                                                font-weight: 700;
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            min-width: 0px;
-                                            spacing: 1px;
-                                            Text {
-                                                text: root.graph-nodes[root.selected-graph-idx].author;
-                                                color: #f4f4f5;
-                                                font-size: 13px;
-                                                font-weight: 600;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: root.graph-nodes[root.selected-graph-idx].time-ago;
-                                                color: #a1a1aa;
-                                                font-size: 10px;
-                                            }
-                                        }
-
-                                        // Commit SHA badge
-                                        Rectangle {
-                                            height: 22px;
-                                            border-radius: 3px;
-                                            background: #27272a;
-                                            HorizontalLayout {
-                                                padding-left: 6px; padding-right: 6px; alignment: center;
-                                                Text {
-                                                    text: root.graph-nodes[root.selected-graph-idx].short-sha;
-                                                    color: #38bdf8;
-                                                    font-size: 11px;
-                                                    font-family: "monospace";
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Full Commit Message Box
-                                    Rectangle {
-                                        background: #141417;
-                                        border-color: #27272a;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-                                        VerticalLayout {
-                                            padding: 8px;
-                                            Text {
-                                                text: root.graph-nodes[root.selected-graph-idx].message;
-                                                color: #e4e4e7;
-                                                font-size: 12px;
-                                                font-weight: 500;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
-
-                                    // Branches pointing to this commit card
-                                    if root.graph-nodes[root.selected-graph-idx].branches-count > 0 : Rectangle {
-                                        background: #141417;
-                                        border-color: #27272a;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-                                        clip: true;
-                                        VerticalLayout {
-                                            padding: 8px;
-                                            spacing: 4px;
-                                            HorizontalLayout {
-                                                alignment: space-between;
-                                                Text {
-                                                    text: "🌿 " + root.graph-nodes[root.selected-graph-idx].branches-count + " Branches at this commit:";
-                                                    color: #818cf8;
-                                                    font-size: 11px;
-                                                    font-weight: 600;
-                                                }
-                                            }
-                                            Text {
-                                                text: root.graph-nodes[root.selected-graph-idx].all-branches;
-                                                color: #94a3b8;
-                                                font-size: 10px;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
-
-                                    // Action Bar: Base Next Run on this Commit
-                                    Button {
-                                        height: 28px;
-                                        text: "🎯 Base Next Run on this Commit";
-                                        primary: true;
-                                        clicked => {
-                                            root.checkout-branch(
-                                                root.selected-project,
-                                                root.graph-nodes[root.selected-graph-idx].short-sha
-                                            );
-                                        }
-                                    }
-
-                                    // Diff Stat Summary
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        Text {
-                                            text: root.graph-nodes[root.selected-graph-idx].diff-stat == "" ? "No files modified" : root.graph-nodes[root.selected-graph-idx].diff-stat;
-                                            color: #34d399;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            overflow: elide;
-                                        }
-                                    }
-
-                                    // Diff / Patch Preview
-                                    Rectangle {
-                                        vertical-stretch: 1;
-                                        min-height: 90px;
-                                        background: #141417;
-                                        border-color: #2e2e34;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-
-                                        ScrollView {
-                                            vertical-scrollbar-policy: always-on;
-                                            horizontal-scrollbar-policy: as-needed;
-                                            VerticalLayout {
-                                                padding: 8px;
-                                                Text {
-                                                    text: root.graph-nodes[root.selected-graph-idx].diff-preview == "" ? "No diff available for this commit" : root.graph-nodes[root.selected-graph-idx].diff-preview;
-                                                    color: #94a3b8;
-                                                    font-size: 11px;
-                                                    font-family: "monospace";
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // VIEW MODE 1: All Branch Worktrees List
-                        if root.branch-view-mode == 1 : HorizontalLayout {
-                            spacing: 12px;
-                            vertical-stretch: 1;
-
-                            // Left: All Branches List
-                            Rectangle {
-                                horizontal-stretch: 3;
-                                min-width: 420px;
-                                background: #16161a;
-                                border-color: #333338;
-                                border-width: 1px;
-                                border-radius: 4px;
-                                clip: true;
-
-                                ScrollView {
-                                    vertical-scrollbar-policy: always-on;
-
-                                    VerticalLayout {
-                                        padding: 8px;
-                                        spacing: 6px;
-
-                                        for br[idx] in root.branches-list: Rectangle {
-                                            border-radius: 4px;
-                                            background: root.selected-branch-idx == idx ? #202b3d : (touch-br.has-hover ? #1f1f26 : #18181c);
-                                            border-width: root.selected-branch-idx == idx ? 1px : 1px;
-                                            border-color: root.selected-branch-idx == idx ? #3b82f6 : #27272a;
-                                            clip: true;
-
-                                            touch-br := TouchArea {
-                                                clicked => {
-                                                    root.selected-branch-idx = idx;
-                                                }
-                                            }
-
-                                            VerticalLayout {
-                                                padding: 10px;
-                                                spacing: 6px;
-
-                                                HorizontalLayout {
-                                                    alignment: space-between;
-                                                    cross-axis-alignment: center;
-
-                                                    HorizontalLayout {
-                                                        spacing: 8px;
-                                                        cross-axis-alignment: center;
-
-                                                        Rectangle {
-                                                            width: 8px; height: 8px; border-radius: 4px;
-                                                            background: br.is-base ? #22c55e : #38bdf8;
-                                                        }
-
-                                                        Text {
-                                                            text: br.name;
-                                                            color: br.is-base ? #4ade80 : #f4f4f5;
-                                                            font-size: 13px;
-                                                            font-weight: 600;
-                                                        }
-                                                    }
-
-                                                    Rectangle {
-                                                        height: 20px;
-                                                        border-radius: 3px;
-                                                        background: #27272a;
-                                                        HorizontalLayout {
-                                                            padding-left: 6px; padding-right: 6px; alignment: center;
-                                                            Text { text: br.short-sha; color: #38bdf8; font-size: 11px; font-family: "monospace"; }
-                                                        }
-                                                    }
-                                                }
-
-                                                Text {
-                                                    text: br.commit-msg;
-                                                    color: #a1a1aa;
-                                                    font-size: 11px;
-                                                    overflow: elide;
-                                                }
-
-                                                HorizontalLayout {
-                                                    alignment: space-between;
-
-                                                    Text {
-                                                        text: br.is-base ? "★ Base Branch" : (br.has-worktree ? "⚡ Active Worktree" : "Local Branch");
-                                                        color: br.is-base ? #22c55e : (br.has-worktree ? #f59e0b : #71717a);
-                                                        font-size: 10px;
-                                                        font-weight: 600;
-                                                    }
-
-                                                    Text {
-                                                        text: br.diff-summary;
-                                                        color: #34d399;
-                                                        font-size: 10px;
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        if root.branches-list.length == 0 : VerticalLayout {
-                                            alignment: center;
-                                            padding: 30px;
-                                            Text {
-                                                text: "Loading branches...";
-                                                color: #71717a;
-                                                font-size: 13px;
-                                                horizontal-alignment: center;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Right: Selected Branch Inspector
-                            Rectangle {
-                                horizontal-stretch: 2;
-                                preferred-width: 320px;
-                                min-width: 250px;
-                                background: #1c1c20;
-                                border-color: #333338;
-                                border-width: 1px;
-                                border-radius: 4px;
-                                clip: true;
-
-                                if root.branches-list.length > 0 : VerticalLayout {
-                                    padding: 12px;
-                                    spacing: 10px;
-
-                                    VerticalLayout {
-                                        spacing: 2px;
-                                        Text {
-                                            text: "Branch: " + root.branches-list[root.selected-branch-idx].name;
-                                            color: #f4f4f5;
-                                            font-size: 14px;
-                                            font-weight: 700;
-                                            overflow: elide;
-                                        }
-                                        Text {
-                                            text: "Commit " + root.branches-list[root.selected-branch-idx].short-sha + " by " + root.branches-list[root.selected-branch-idx].author + " (" + root.branches-list[root.selected-branch-idx].time-ago + ")";
-                                            color: #a1a1aa;
-                                            font-size: 11px;
-                                        }
-                                    }
-
-                                    // Worktree path badge
-                                    if root.branches-list[root.selected-branch-idx].has-worktree : Rectangle {
-                                        background: #141417;
-                                        border-color: #27272a;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-                                        VerticalLayout {
-                                            padding: 6px;
-                                            Text {
-                                                text: "Worktree: " + root.branches-list[root.selected-branch-idx].worktree-path;
-                                                color: #f59e0b;
-                                                font-size: 10px;
-                                                font-family: "monospace";
-                                                overflow: elide;
-                                            }
-                                        }
-                                    }
-
-                                    Button {
-                                        height: 28px;
-                                        text: "🎯 Base Next Run on this Branch";
-                                        primary: true;
-                                        clicked => {
-                                            root.checkout-branch(
-                                                root.selected-project,
-                                                root.branches-list[root.selected-branch-idx].name
-                                            );
-                                        }
-                                    }
-
-                                    Text {
-                                        text: "Diff vs Base Branch (" + root.branches-list[root.selected-branch-idx].diff-summary + "):";
-                                        color: #71717a;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                    }
-
-                                    Rectangle {
-                                        vertical-stretch: 1;
-                                        min-height: 90px;
-                                        background: #141417;
-                                        border-color: #2e2e34;
-                                        border-width: 1px;
-                                        border-radius: 4px;
-
-                                        ScrollView {
-                                            vertical-scrollbar-policy: always-on;
-                                            VerticalLayout {
-                                                padding: 8px;
-                                                Text {
-                                                    text: root.branches-list[root.selected-branch-idx].diff-preview == "" ? "No diff (working tree clean / identical to base)" : root.branches-list[root.selected-branch-idx].diff-preview;
-                                                    color: #94a3b8;
-                                                    font-size: 11px;
-                                                    font-family: "monospace";
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // TAB 3: Dashboard
-                    if root.active-tab == 3 : VerticalLayout {
-                        spacing: 12px;
-                        vertical-stretch: 1;
-
-                        Text {
-                            text: "Workstation Overview";
-                            color: #f4f4f5;
-                            font-size: 16px;
-                            font-weight: 600;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 10px;
-
-                            Rectangle {
-                                background: #1c1c20; border-color: #333338; border-width: 1px; border-radius: 4px;
-                                horizontal-stretch: 1; height: 90px;
-                                VerticalLayout {
-                                    padding: 12px; alignment: space-between;
-                                    Text { text: "Device Status"; color: #a1a1aa; font-size: 12px; }
-                                    Text { text: "ONLINE"; color: #4ade80; font-size: 20px; font-weight: 700; }
-                                    Text { text: "fedora-workstation"; color: #64748b; font-size: 11px; }
-                                }
-                            }
-
-                            Rectangle {
-                                background: #1c1c20; border-color: #333338; border-width: 1px; border-radius: 4px;
-                                horizontal-stretch: 1; height: 90px;
-                                VerticalLayout {
-                                    padding: 12px; alignment: space-between;
-                                    Text { text: "Memory Limit"; color: #a1a1aa; font-size: 12px; }
-                                    Text { text: "4G - 6G"; color: #60a5fa; font-size: 20px; font-weight: 700; }
-                                    Text { text: "cgroups v2 enforce"; color: #64748b; font-size: 11px; }
-                                }
-                            }
-
-                            Rectangle {
-                                background: #1c1c20; border-color: #333338; border-width: 1px; border-radius: 4px;
-                                horizontal-stretch: 1; height: 90px;
-                                VerticalLayout {
-                                    padding: 12px; alignment: space-between;
-                                    Text { text: "Firebase Relay"; color: #a1a1aa; font-size: 12px; }
-                                    Text { text: "CONNECTED"; color: #38bdf8; font-size: 20px; font-weight: 700; }
-                                    Text { text: "tetherai-d4dfd"; color: #64748b; font-size: 11px; }
-                                }
-                            }
-                        }
-
-                        Rectangle { vertical-stretch: 1; }
-                    }
-
-                    // TAB 4: Job History
-                    if root.active-tab == 4 : VerticalLayout {
-                        spacing: 10px;
-                        vertical-stretch: 1;
-
-                        Text {
-                            text: "Execution & Worktree History";
-                            color: #f4f4f5;
-                            font-size: 16px;
-                            font-weight: 600;
-                        }
-
-                        ScrollView {
-                            vertical-stretch: 1;
-                            vertical-scrollbar-policy: always-on;
-                            horizontal-scrollbar-policy: always-off;
-
-                            VerticalLayout {
-                                spacing: 8px;
-
-                                for job in root.jobs-list: Rectangle {
-                                    height: 70px;
-                                    background: #1c1c20;
-                                    border-color: #333338;
-                                    border-width: 1px;
-                                    border-radius: 4px;
-
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 4px;
-
-                                        HorizontalLayout {
-                                            alignment: space-between;
-                                            Text {
-                                                text: job.project + " · " + job.branch;
-                                                color: #38bdf8;
-                                                font-size: 12px;
-                                                font-weight: 600;
-                                            }
-                                            Text {
-                                                text: job.status;
-                                                color: job.status == "SUCCESS" ? #4ade80 : #f87171;
-                                                font-size: 11px;
-                                                font-weight: 700;
-                                            }
-                                        }
-
-                                        Text {
-                                            text: job.prompt;
-                                            color: #d4d4d8;
-                                            font-size: 12px;
-                                            overflow: elide;
-                                        }
-
-                                        HorizontalLayout {
-                                            spacing: 12px;
-                                            Text {
-                                                text: "Diff: " + job.files_changed + " files";
-                                                color: #a1a1aa;
-                                                font-size: 11px;
-                                            }
-                                            Text {
-                                                text: "Tokens: " + job.tokens;
-                                                color: #a1a1aa;
-                                                font-size: 11px;
-                                            }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            Text {
-                                                text: job.time;
-                                                color: #64748b;
-                                                font-size: 11px;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // TAB 5: Security & Sandbox
-                    if root.active-tab == 5 : VerticalLayout {
-                        spacing: 12px;
-                        vertical-stretch: 1;
-
-                        Text {
-                            text: "Security Boundary & Selftest";
-                            color: #f4f4f5;
-                            font-size: 16px;
-                            font-weight: 600;
-                        }
-
-                        Text {
-                            text: "Verify that Bubblewrap enforces read-only mounts, blocks access to ~/.ssh, and locks down the host filesystem.";
-                            color: #a1a1aa;
-                            font-size: 12px;
-                        }
-
-                        Button {
-                            height: 34px;
-                            width: 220px;
-                            text: "🛡️ Run Sandbox Selftest";
-                            primary: true;
-                            clicked => {
-                                root.trigger-selftest();
-                            }
-                        }
-
-                        Rectangle {
-                            background: #1c1c20;
-                            border-color: #333338;
-                            border-width: 1px;
-                            border-radius: 4px;
-                            height: 80px;
-
-                            VerticalLayout {
-                                padding: 12px;
-                                alignment: center;
-
-                                Text {
-                                    text: root.selftest-status;
-                                    color: #4ade80;
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-
-                        Rectangle { vertical-stretch: 1; }
-                    }
-                }
-            }
-        }
-
-        // 3. Resizable Horizontal Splitter
-        HorizontalSplitter {
-            moved(delta) => {
-                let max-h = max(160px, root.height - 280px);
-                root.bottom-height = max(120px, min(max-h, root.bottom-height - delta));
-            }
-        }
-
-        // 4. Bottom Activity & Live Terminal Panel (Fully Scrollable + Auto-scroll)
-        HorizontalLayout {
-            height: root.bottom-height;
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-bottom: 8px;
-            spacing: 0px;
-
-            Panel {
-                horizontal-stretch: 1;
-
-                VerticalLayout {
+            Rectangle { height: 1px; background: Theme.line; }
+
+            if !root.connected && root.settled: Rectangle {
+                background: Theme.wait-bg;
+                HorizontalLayout {
                     padding: 12px;
-                    spacing: 8px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 12px;
+                    Text {
+                        text: "The Tether daemon is not running, so nothing can start. This window reconnects by itself.";
+                        color: Theme.ink;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Btn { text: "Start daemon"; primary: true; clicked => { root.start-daemon(); } }
+                }
+            }
+            if root.notice != "": Rectangle {
+                background: Theme.bad-bg;
+                HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    spacing: 12px;
+                    Text { text: root.notice; color: Theme.bad; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                    Btn { text: "Dismiss"; quiet: true; clicked => { root.notice = ""; } }
+                }
+            }
 
-                    HorizontalLayout {
-                        alignment: space-between;
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: center;
-
-                            Text {
-                                text: "Activity & Live Sandbox Terminal";
-                                color: #f4f4f5;
-                                font-weight: 600;
-                                font-size: 13px;
-                                vertical-alignment: center;
-                            }
-
-                            Rectangle {
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 3px;
-                                background: root.is-running ? #60a5fa : #a1a1aa;
-                                y: (parent.height - self.height) / 2;
-                            }
-
-                            Text {
-                                text: root.is-running ? "Running (Streaming NDJSON)..." : "Idle";
-                                color: root.is-running ? #60a5fa : #a1a1aa;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
+            // Chat stays alive on other tabs so that a draft is never lost.
+            Rectangle {
+            vertical-stretch: 1;
+            chat := VerticalLayout {
+                visible: root.tab == 0;
+                if root.turns.length > 0: scroll := ScrollView {
+                    vertical-stretch: 1;
+                    property <bool> pinned: true;
+                    content-width: self.visible-width;
+                    content-height: column.preferred-height;
+                    scrolled => { self.pinned = self.content-height + self.content-y - self.visible-height < 60px; }
+                    property <int> count: root.turns.length;
+                    function follow() {
+                        if (self.pinned) { self.content-y = min(0px, self.visible-height - self.content-height); }
+                    }
+                    changed content-height => { self.follow(); }
+                    changed visible-height => { self.follow(); }
+                    // A new message always comes into view.
+                    changed count => {
+                        self.pinned = true;
+                        self.follow();
+                    }
+                    column := VerticalLayout {
+                        width: scroll.visible-width;
+                        padding-top: 24px;
+                        padding-left: root.gutter;
+                        padding-right: root.gutter;
+                        for turn in root.turns: Turn {
+                            turn: turn;
+                            stop => { root.stop(turn.id); }
+                            decide(granted) => { root.decide(turn.id, granted); }
+                            open(url) => { root.open-url(url); }
+                            stop-preview => { root.stop-preview(turn.id); }
+                            retry => { root.retry(turn.id); }
                         }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: center;
-
-                            Button {
-                                height: 24px;
-                                text: "Clear Console";
-                                clicked => {
-                                    root.console-logs = "";
+                    }
+                }
+                if root.turns.length == 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: center;
+                    spacing: 12px;
+                    HorizontalLayout { alignment: center; Image { source: @image-url("icon.svg"); width: 120px; height: 112px; } }
+                    Text { text: root.hint == "" ? "What are we building?" : "Continue this chat"; color: Theme.ink; font-size: 30px; font-weight: 600; horizontal-alignment: center; }
+                    Text { text: root.hint == "" ? "Describe a change. Tether makes it in a sandbox and shows you." : root.hint; color: Theme.muted; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 8px;
+                    padding-bottom: 20px;
+                    // The card takes all the space up to its limit; the sides share the rest.
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        horizontal-stretch: 10000;
+                        max-width: 780px;
+                        background: Theme.card;
+                        border-radius: 17px;
+                        border-width: 1px;
+                        border-color: prompt.has-focus ? Theme.violet : Theme.edge;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+                            Rectangle {
+                                height: min(180px, max(44px, prompt.preferred-height));
+                                clip: true;
+                                prompt-scroll := Flickable {
+                                    content-width: self.width;
+                                    content-height: max(self.height, prompt.preferred-height);
+                                    prompt := TextInput {
+                                        // Without a position, Slint centres it and cuts off the first line.
+                                        x: 0;
+                                        y: 0;
+                                        width: prompt-scroll.width;
+                                        height: prompt-scroll.content-height;
+                                        page-height: prompt-scroll.height;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        color: Theme.ink;
+                                        font-size: 14px;
+                                        selection-background-color: Theme.pick;
+                                        selection-foreground-color: Theme.ink;
+                                        accessible-role: text-input;
+                                        accessible-label: "Message to Tether";
+                                        // Keep the line being typed in view once the box is full.
+                                        cursor-position-changed(at) => {
+                                            if (at.y + prompt-scroll.content-y < 0px) {
+                                                prompt-scroll.content-y = min(0px, -at.y);
+                                            } else if (at.y + 22px + prompt-scroll.content-y > prompt-scroll.height) {
+                                                prompt-scroll.content-y = min(0px, max(prompt-scroll.height - prompt-scroll.content-height, prompt-scroll.height - at.y - 22px));
+                                            }
+                                        }
+                                        key-pressed(event) => {
+                                            if (event.text == Key.Return && !event.modifiers.shift) {
+                                                if (send-button.enabled) { root.send(self.text); }
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+                                    }
+                                }
+                                if prompt.text == "": Text {
+                                    x: 0;
+                                    y: 0;
+                                    text: root.busy ? "Write your next message while Tether works…" : root.project-locked ? "Ask for another change…" : "Describe a change to your code…";
+                                    color: Theme.muted;
+                                    font-size: 14px;
+                                }
+                            }
+                            HorizontalLayout {
+                                height: 34px;
+                                spacing: 10px;
+                                if root.project-locked: VerticalLayout { alignment: center; Pill { text: root.project; tone: "live"; } }
+                                if !root.project-locked && root.projects.length > 0: ComboBox {
+                                    width: 210px;
+                                    model: root.projects;
+                                    current-value: root.project;
+                                    accessible-label: "Project";
+                                    selected(name) => { root.project = name; root.select-project(name); }
+                                }
+                                ComboBox {
+                                    width: 110px;
+                                    model: ["low", "medium", "high"];
+                                    current-value <=> root.effort;
+                                    accessible-label: "Thinking effort";
+                                }
+                                if root.base != "" && !root.project-locked: Btn {
+                                    text: "From " + root.base + "  ×";
+                                    quiet: true;
+                                    clicked => { root.base = ""; }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                send-button := Btn {
+                                    text: "Send";
+                                    primary: true;
+                                    enabled: root.connected && !root.busy && root.project != "" && prompt.text != "";
+                                    clicked => { root.send(prompt.text); }
                                 }
                             }
                         }
                     }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
 
-                    Rectangle { height: 1px; background: #333338; }
-
-                    // ScrollView with always-on vertical scrollbar and auto-scroll to bottom
-                    activity-scroll := ScrollView {
-                        vertical-stretch: 1;
-                        vertical-scrollbar-policy: always-on;
-                        horizontal-scrollbar-policy: always-off;
-                        content-height: activity-text.preferred-height;
-                        changed content-height => {
-                            root.scroll-activity-to-bottom();
-                        }
-
-                        activity-text := Text {
-                            x: 0px;
-                            y: 0px;
-                            width: activity-scroll.visible-width;
-                            height: self.preferred-height;
-                            text: root.console-logs;
-                            horizontal-alignment: left;
-                            vertical-alignment: top;
-                            color: #d4d4d8;
-                            font-family: "monospace";
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
+            if root.tab == 1: VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    alignment: start;
+                    ComboBox {
+                        width: 240px;
+                        model: root.projects;
+                        current-value: root.project;
+                        accessible-label: "Project";
+                        selected(name) => { root.project = name; root.select-project(name); root.refresh-git(); }
+                    }
+                }
+                GitView {
+                    vertical-stretch: 1;
+                    project: root.project;
+                    loading: root.git-loading;
+                    branches-list: root.branches;
+                    graph-nodes: root.commits;
+                    refresh => { root.refresh-git(); }
+                    select-commit(index) => { root.select-commit(index); }
+                    start-from(name) => {
+                        root.select-thread("");
+                        root.base = name;
+                        root.tab = 0;
                     }
                 }
             }
-        }
 
-        // 5. Bottom Status Bar (matches Crawler Studio)
-        Rectangle {
-            height: 28px;
-            background: #202024;
-            clip: true;
-
-            HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                alignment: space-between;
-
-                Text {
-                    text: "Tether Relay v0.1.0 · Firebase: tetherai-d4dfd · Device: fedora-workstation · Sandbox: bwrap + cgroups";
-                    color: #a1a1aa;
-                    font-size: 11px;
-                    vertical-alignment: center;
+            if root.tab == 2: VerticalLayout {
+                vertical-stretch: 1;
+                padding: 28px;
+                spacing: 14px;
+                alignment: start;
+                Fact { name: "Daemon"; value: root.connected ? "Running, version " + root.version : "Not running"; tone: root.connected ? "ok" : "bad"; }
+                Fact { name: "Phone"; value: root.connected ? root.phone : "Unavailable while the daemon is stopped"; tone: root.connected ? root.phone-tone : "bad"; }
+                Fact { name: "Computer"; value: root.device; }
+                Fact { name: "Antigravity"; value: root.agent-version; }
+                Fact { name: "Settings"; value: "~/.config/tether/config.toml"; }
+                Fact { name: "Sandbox"; value: root.selftest; }
+                HorizontalLayout {
+                    padding-top: 8px;
+                    alignment: start;
+                    Btn { text: "Test the sandbox"; enabled: root.connected; clicked => { root.run-selftest(); } }
                 }
-
-                Text {
-                    text: "Ready for tasks";
-                    color: #60a5fa;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
+            }
             }
         }
     }

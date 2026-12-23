@@ -1,0 +1,119 @@
+import { Palette } from "std-widgets.slint";
+
+// The same colours as the phone app, in light and dark.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #1b191f : #fbfaf8;
+    out property <color> side: dark ? #151318 : #f0efed;
+    out property <color> card: dark ? #26232c : #ffffff;
+    out property <color> ink: dark ? #ece8f0 : #292930;
+    out property <color> muted: dark ? #a59fae : #696973;
+    out property <color> line: dark ? #35313c : #dfdde0;
+    out property <color> edge: dark ? #48424f : #cfc9d5;
+    out property <color> hover: dark ? #2b2732 : #e9e4ed;
+    out property <color> pick: dark ? #373041 : #e3ddeb;
+    out property <color> tint: dark ? #322c3b : #efeaf3;
+    out property <color> violet: dark ? #cbb5e6 : #5f4a78;
+    out property <color> accent: dark ? #c9b0ea : #55416e;
+    out property <color> on-accent: dark ? #241b30 : #ffffff;
+    out property <color> ok: dark ? #a9d49d : #3f6b38;
+    out property <color> ok-bg: dark ? #2c3a27 : #e2ebdb;
+    out property <color> wait: dark ? #f0c878 : #7a5410;
+    out property <color> wait-bg: dark ? #43351b : #f8e9cd;
+    out property <color> bad: dark ? #f2a3ae : #9b3241;
+    out property <color> bad-bg: dark ? #45262b : #f8e1e4;
+
+    public pure function tone(name: string) -> color {
+        name == "ok" ? ok : name == "waiting" ? wait : name == "bad" ? bad : name == "live" ? violet : muted
+    }
+    public pure function tone-bg(name: string) -> color {
+        name == "ok" ? ok-bg : name == "waiting" ? wait-bg : name == "bad" ? bad-bg : tint
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> quiet;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    min-height: 32px;
+    vertical-stretch: 0;
+    horizontal-stretch: 0;
+    border-radius: 9px;
+    border-width: root.primary || (root.quiet && !focus.has-focus) ? 0px : 1px;
+    border-color: focus.has-focus ? Theme.violet : Theme.edge;
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.primary ? (touch.has-hover ? Theme.accent.with-alpha(0.88) : Theme.accent)
+        : touch.has-hover ? Theme.hover : root.quiet ? transparent : Theme.card;
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: root.quiet ? 8px : 14px;
+        padding-right: root.quiet ? 8px : 14px;
+        alignment: center;
+        Text {
+            text: root.text;
+            color: root.primary ? Theme.on-accent : root.quiet ? Theme.muted : Theme.ink;
+            font-size: 13px;
+            font-weight: root.quiet ? 400 : 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <string> tone;
+    height: 22px;
+    border-radius: 6px;
+    background: Theme.tone-bg(root.tone);
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            color: Theme.tone(root.tone);
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component Dot inherits Rectangle {
+    in property <string> tone;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.tone == "ok" ? #5a9a4e : root.tone == "waiting" ? #d9962b : root.tone == "live" ? #8e6ac4 : root.tone == "bad" ? #c9505f : Theme.muted;
+}
+
+// Text that can be selected and copied.
+export component Prose inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    color: Theme.ink;
+    selection-background-color: Theme.pick;
+    selection-foreground-color: Theme.ink;
+}

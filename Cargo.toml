@@ -4,6 +4,9 @@ members = [
     "crates/tether-agy",
     "crates/tether-git",
     "crates/tether-sandbox",
+    "crates/tether-preview",
+    "crates/tether-engine",
+    "crates/tether-ipc",
     "crates/tetherd",
     "crates/tether-ui",
     "crates/tether-firebase",
@@ -14,6 +17,10 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+
+# Smaller debug builds; backtraces keep their line numbers.
+[profile.dev]
+debug = "line-tables-only"
 
 [workspace.dependencies]
 tokio = { version = "1.41", features = ["full"] }
@@ -31,10 +38,16 @@ async-trait = "0.1"
 tokio-util = "0.7"
 nix = { version = "0.29", features = ["signal", "process"] }
 tempfile = "3.13"
+base64 = "0.22"
+toml_edit = "0.22"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 # Internal workspace crates
 tether-core = { path = "crates/tether-core" }
 tether-agy = { path = "crates/tether-agy" }
 tether-git = { path = "crates/tether-git" }
 tether-sandbox = { path = "crates/tether-sandbox" }
+tether-preview = { path = "crates/tether-preview" }
+tether-engine = { path = "crates/tether-engine" }
+tether-ipc = { path = "crates/tether-ipc" }
 tether-firebase = { path = "crates/tether-firebase" }

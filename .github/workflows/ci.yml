@@ -10,36 +10,61 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
-    name: Test Suite
+  rust:
+    name: Rust
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
-      - name: Install Bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Install the sandbox tools and window libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xdg-dbus-proxy libfontconfig1-dev libxkbcommon-dev
+          # Ubuntu blocks unprivileged sandboxes by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - name: Cargo Cache
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Check Formatting
-        run: cargo fmt --all -- --check
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Tests that need a systemd user session skip themselves here.
+      - run: cargo test --workspace
 
-      - name: Clippy Linter
-        run: cargo clippy --all -- -D warnings
-
-      - name: Run Tests
-        run: cargo test --all --verbose
+  web:
+    name: Phone app
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm install -g firebase-tools
+      - name: Security rules
+        run: npm run test:rules
+      - name: Daemon against the Firestore emulator
+        working-directory: .
+        run: firebase emulators:exec --only firestore --project demo-tether "cargo test -p tether-firebase"

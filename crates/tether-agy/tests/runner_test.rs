@@ -113,6 +113,7 @@ async fn test_fake_runner_success() {
         model: None,
         effort: None,
         timeout_secs: 60,
+        max_tokens: None,
     };
 
     let outcome = runner.run(req, tx, cancel).await.expect("fake run success");
@@ -148,6 +149,7 @@ async fn test_fake_runner_auth_error() {
         model: None,
         effort: None,
         timeout_secs: 60,
+        max_tokens: None,
     };
 
     let err = runner.run(req, tx, cancel).await.unwrap_err();
@@ -171,8 +173,62 @@ async fn test_fake_runner_cancellation() {
         model: None,
         effort: None,
         timeout_secs: 60,
+        max_tokens: None,
     };
 
     let err = runner.run(req, tx, cancel).await.unwrap_err();
     assert!(matches!(err, TetherError::Canceled));
+}
+
+fn request(timeout_secs: u64, max_tokens: Option<u64>) -> tether_agy::RunRequest {
+    tether_agy::RunRequest {
+        prompt: "x".into(),
+        working_dir: "/tmp".into(),
+        conversation_id: None,
+        model: None,
+        effort: None,
+        timeout_secs,
+        max_tokens,
+    }
+}
+
+async fn run_script(
+    script: &str,
+    req: tether_agy::RunRequest,
+) -> tether_core::error::Result<tether_agy::RunOutcome> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.args(["-c", script]);
+    tether_agy::AgyRunner::new("/bin/sh".into())
+        .run_with_command(cmd, req, tx, Default::default())
+        .await
+}
+
+#[tokio::test]
+async fn a_hung_agent_is_stopped() {
+    let result = run_script("exec 2>&-; sleep 30", request(1, None)).await;
+    assert!(matches!(
+        result,
+        Err(tether_core::error::TetherError::Timeout(1))
+    ));
+}
+
+#[tokio::test]
+async fn the_token_limit_stops_a_run() {
+    let step = r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","usage":{"input_tokens":60,"output_tokens":0,"total_tokens":60}}}"#;
+    let script = format!("echo '{step}'; echo '{step}'; sleep 30");
+    let error = run_script(&script, request(10, Some(100)))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("120 tokens"), "{error}");
+}
+
+#[tokio::test]
+async fn an_answer_that_mentions_authentication_is_not_an_auth_failure() {
+    let line = r#"{"event":"result","result":{"status":"SUCCESS","response":"Added the Authentication required page"}}"#;
+    let outcome = run_script(&format!("echo '{line}'"), request(10, None))
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, "SUCCESS");
 }

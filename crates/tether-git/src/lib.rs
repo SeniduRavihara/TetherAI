@@ -1,9 +1,10 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tether_core::error::{Result, TetherError};
 use tether_core::job::DiffStat;
+use tether_core::session::truncate_chars;
 use tokio::process::Command;
-use tracing::{debug, info};
+use tracing::info;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct BranchInfo {
@@ -43,176 +44,138 @@ pub struct GitGraphNode {
 
 pub struct GitManager;
 
+/// Host git runs on files an agent has edited, so it must never run hooks or monitors
+/// that the repository can point at those files (for example a tracked `.husky` folder).
+fn git(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+    ])
+    .arg("-C")
+    .arg(dir)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .stdin(std::process::Stdio::null())
+    .kill_on_drop(true);
+    cmd
+}
+
+async fn run(dir: &Path, args: &[&str]) -> Result<String> {
+    let output = git(dir).args(args).output().await?;
+    if !output.status.success() {
+        return Err(TetherError::Git(format!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or_default(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rfind(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
 impl GitManager {
     pub async fn create_worktree(
         repo_path: &Path,
         worktree_path: &Path,
         branch_name: &str,
-        base_branch: &str,
+        base: &str,
     ) -> Result<()> {
         if let Some(parent) = worktree_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-
-        info!(
-            "Creating git worktree at {:?} on branch {} (from {})",
-            worktree_path, branch_name, base_branch
-        );
-
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .arg("worktree")
-            .arg("add")
-            .arg(worktree_path)
-            .arg("-b")
-            .arg(branch_name)
-            .arg(base_branch)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!(
-                "Failed to create worktree: {err}"
-            )));
-        }
-
-        Ok(())
+        info!("Creating worktree {worktree_path:?} on {branch_name} from {base}");
+        let path = worktree_path.to_string_lossy();
+        run(
+            repo_path,
+            &["worktree", "add", "-b", branch_name, "--", &path, base],
+        )
+        .await
+        .map(drop)
     }
 
+    /// Removes the checkout only. Its branch and commits stay in the repository.
     pub async fn remove_worktree(repo_path: &Path, worktree_path: &Path) -> Result<()> {
-        info!("Removing git worktree at {:?}", worktree_path);
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .arg("worktree")
-            .arg("remove")
-            .arg("--force")
-            .arg(worktree_path)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            debug!("Git worktree remove notice: {err}");
-            // Also attempt direct filesystem cleanup if worktree command complained
-            let _ = tokio::fs::remove_dir_all(worktree_path).await;
-        }
-
-        Ok(())
+        info!("Removing worktree {worktree_path:?}");
+        let path = worktree_path.to_string_lossy();
+        run(repo_path, &["worktree", "remove", "--force", &path])
+            .await
+            .map(drop)
     }
 
     pub async fn get_head_commit(worktree_path: &Path) -> Result<String> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(worktree_path)
-            .arg("rev-parse")
-            .arg("HEAD")
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!(
-                "Failed to get HEAD commit: {err}"
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        run(worktree_path, &["rev-parse", "HEAD"]).await
     }
 
-    pub async fn get_base_commit(worktree_path: &Path, base_branch: &str) -> Result<String> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(worktree_path)
-            .arg("rev-parse")
-            .arg(base_branch)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!(
-                "Failed to get base commit: {err}"
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    pub async fn get_base_commit(worktree_path: &Path, base: &str) -> Result<String> {
+        run(
+            worktree_path,
+            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+        )
+        .await
     }
 
-    pub async fn get_diff_stat(worktree_path: &Path, base_branch: &str) -> Result<DiffStat> {
-        // Stage any untracked or newly created files so git diff includes new files
-        let _ = Command::new("git")
-            .arg("-C")
-            .arg(worktree_path)
-            .args(["add", "-A"])
-            .output()
-            .await;
-
-        // First get shortstat of staged changes against base_branch
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(worktree_path)
-            .args(["diff", "--cached", "--shortstat", base_branch])
-            .output()
-            .await?;
-
-        let mut diff_stat = DiffStat::default();
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            diff_stat = parse_shortstat(&text);
-        }
-
-        // Get compact diff preview (up to first 50 lines)
-        let patch_output = Command::new("git")
-            .arg("-C")
-            .arg(worktree_path)
-            .args(["diff", "--cached", "--stat", base_branch])
-            .output()
-            .await?;
-
-        if patch_output.status.success() {
-            let preview = String::from_utf8_lossy(&patch_output.stdout)
-                .trim()
-                .to_string();
-            if !preview.is_empty() {
-                diff_stat.patch_preview = Some(preview);
-            }
-        }
-
-        Ok(diff_stat)
+    /// The repository's shared `.git` directory, for a checkout or a linked worktree.
+    pub async fn git_dir(path: &Path) -> Result<PathBuf> {
+        run(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .await
+        .map(PathBuf::from)
     }
 
+    /// Stages everything and compares it with `base`.
+    pub async fn get_diff_stat(worktree_path: &Path, base: &str) -> Result<DiffStat> {
+        run(worktree_path, &["add", "-A"]).await?;
+        let stat = run(worktree_path, &["diff", "--cached", "--stat", base]).await?;
+        let mut diff = parse_shortstat(&last_line(&stat));
+        diff.patch_preview = (!stat.is_empty()).then_some(stat);
+        Ok(diff)
+    }
+
+    /// The full patch against `base`, shortened to `max_chars`.
+    pub async fn get_patch(worktree_path: &Path, base: &str, max_chars: usize) -> Result<String> {
+        let patch = run(worktree_path, &["diff", "--cached", base]).await?;
+        Ok(truncate_chars(&patch, max_chars))
+    }
+
+    /// Commits all changes. Does nothing when the worktree is clean.
     pub async fn commit_changes(worktree_path: &Path, message: &str) -> Result<()> {
-        let add = Command::new("git").arg("-C").arg(worktree_path).args(["add", "-A"]).output().await?;
-        if !add.status.success() { return Err(TetherError::Git(String::from_utf8_lossy(&add.stderr).into_owned())); }
-        let staged = Command::new("git").arg("-C").arg(worktree_path)
-            .args(["diff", "--cached", "--quiet", "HEAD"]).status().await?;
-        if staged.success() { return Ok(()); }
-        let result = Command::new("git").arg("-C").arg(worktree_path).args(["commit", "-m", message]).output().await?;
-        if !result.status.success() { return Err(TetherError::Git(String::from_utf8_lossy(&result.stderr).into_owned())); }
-        Ok(())
+        run(worktree_path, &["add", "-A"]).await?;
+        let clean = git(worktree_path)
+            .args(["diff", "--cached", "--quiet", "HEAD"])
+            .status()
+            .await?
+            .success();
+        if clean {
+            return Ok(());
+        }
+        run(
+            worktree_path,
+            &["commit", "--no-verify", "--no-gpg-sign", "-m", message],
+        )
+        .await
+        .map(drop)
+    }
+
+    pub async fn has_remote(repo_path: &Path, name: &str) -> bool {
+        run(repo_path, &["remote", "get-url", name]).await.is_ok()
     }
 
     pub async fn push_branch(worktree_path: &Path, remote: &str, branch: &str) -> Result<()> {
-        info!("Pushing branch {} to remote {}", branch, remote);
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(worktree_path)
-            .arg("push")
-            .arg("-u")
-            .arg(remote)
-            .arg(branch)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(TetherError::Git(format!("Failed to push branch: {err}")));
-        }
-
-        Ok(())
+        info!("Pushing {branch} to {remote}");
+        run(worktree_path, &["push", "-u", remote, branch])
+            .await
+            .map(drop)
     }
 
     pub async fn get_branches_and_graph(
@@ -221,9 +184,7 @@ impl GitManager {
     ) -> Result<(Vec<BranchInfo>, String)> {
         // 1. Map linked worktrees
         let mut worktrees = HashMap::new();
-        let wt_output = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
+        let wt_output = git(repo_path)
             .args(["worktree", "list", "--porcelain"])
             .output()
             .await?;
@@ -241,14 +202,12 @@ impl GitManager {
         }
 
         // 2. Fetch local branches formatted
-        let branches_out = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
+        let branches_out = git(repo_path)
             .args([
                 "for-each-ref",
                 "--sort=-committerdate",
                 "refs/heads/",
-                "--format=%(refname:short)|%(objectname:short)|%(authorname)|%(committerdate:relative)|%(subject)",
+                "--format=%(refname:short)%1f%(objectname:short)%1f%(authorname)%1f%(committerdate:relative)%1f%(subject)",
             ])
             .output()
             .await?;
@@ -260,7 +219,7 @@ impl GitManager {
             let total = lines.len();
 
             for (idx, line) in lines.iter().enumerate() {
-                let parts: Vec<&str> = line.split('|').collect();
+                let parts: Vec<&str> = line.split('\u{1f}').collect();
                 if parts.len() < 5 {
                     continue;
                 }
@@ -283,30 +242,11 @@ impl GitManager {
                 let mut diff_preview = String::new();
 
                 if !is_base {
-                    if let Ok(diff_out) = Command::new("git")
-                        .arg("-C")
-                        .arg(repo_path)
-                        .args(["diff", "--shortstat", base_branch, &name])
-                        .output()
-                        .await
+                    if let Ok(stat) = run(repo_path, &["diff", "--stat", base_branch, &name]).await
                     {
-                        if diff_out.status.success() {
-                            let s = String::from_utf8_lossy(&diff_out.stdout).trim().to_string();
-                            if !s.is_empty() {
-                                diff_summary = s;
-                            }
-                        }
-                    }
-
-                    if let Ok(stat_out) = Command::new("git")
-                        .arg("-C")
-                        .arg(repo_path)
-                        .args(["diff", "--stat", base_branch, &name])
-                        .output()
-                        .await
-                    {
-                        if stat_out.status.success() {
-                            diff_preview = String::from_utf8_lossy(&stat_out.stdout).trim().to_string();
+                        if !stat.is_empty() {
+                            diff_summary = last_line(&stat);
+                            diff_preview = stat;
                         }
                     }
                 }
@@ -336,9 +276,7 @@ impl GitManager {
         }
 
         // 3. Git log graph string
-        let graph_out = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
+        let graph_out = git(repo_path)
             .args([
                 "log",
                 "--graph",
@@ -366,14 +304,12 @@ impl GitManager {
         max_commits: usize,
     ) -> Result<Vec<GitGraphNode>> {
         let max_str = max_commits.to_string();
-        let log_out = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
+        let log_out = git(repo_path)
             .args([
                 "log",
                 "--all",
                 "--topo-order",
-                "--format=format:%H|%P|%an|%cr|%s|%D",
+                "--format=format:%H%x1f%P%x1f%an%x1f%cr%x1f%s%x1f%D",
                 "-n",
                 &max_str,
             ])
@@ -390,28 +326,38 @@ impl GitManager {
         let mut lanes: Vec<Option<String>> = Vec::new();
 
         for line in stdout.lines() {
-            let line = line.trim();
             if line.is_empty() {
                 continue;
             }
 
-            let parts: Vec<&str> = line.split('|').collect();
+            let parts: Vec<&str> = line.split('\u{1f}').collect();
             if parts.len() < 5 {
                 continue;
             }
 
             let sha = parts[0].to_string();
-            let short_sha = if sha.len() >= 7 { sha[..7].to_string() } else { sha.clone() };
+            let short_sha = if sha.len() >= 7 {
+                sha[..7].to_string()
+            } else {
+                sha.clone()
+            };
             let parents_raw = parts[1].trim();
             let parents: Vec<String> = if parents_raw.is_empty() {
                 Vec::new()
             } else {
-                parents_raw.split_whitespace().map(|s| s.to_string()).collect()
+                parents_raw
+                    .split_whitespace()
+                    .map(|s| s.to_string())
+                    .collect()
             };
             let author = parts[2].to_string();
             let time_ago = parts[3].to_string();
             let message = parts[4].to_string();
-            let refs_raw = if parts.len() >= 6 { parts[5].trim() } else { "" };
+            let refs_raw = if parts.len() >= 6 {
+                parts[5].trim()
+            } else {
+                ""
+            };
 
             let mut ref_badge = String::new();
             let mut is_head = false;
@@ -437,7 +383,10 @@ impl GitManager {
                 }
 
                 // If HEAD -> main is present, ensure it comes first
-                if let Some(pos) = all_branches.iter().position(|b| b == "main" || b == "master") {
+                if let Some(pos) = all_branches
+                    .iter()
+                    .position(|b| b == "main" || b == "master")
+                {
                     if pos > 0 {
                         let main_br = all_branches.remove(pos);
                         all_branches.insert(0, main_br);
@@ -474,16 +423,13 @@ impl GitManager {
                 }
             }
 
-            let col = col.min(4);
-            let color_idx = col % 5;
+            let color_idx = col.min(4);
 
             // Calculate tracks mask
             let mut tracks_mask = 0i32;
             for (idx, slot) in lanes.iter().enumerate() {
-                if slot.is_some() || (idx as i32) == col {
-                    if idx < 5 {
-                        tracks_mask |= 1 << idx;
-                    }
+                if idx < 5 && (slot.is_some() || idx as i32 == col) {
+                    tracks_mask |= 1 << idx;
                 }
             }
 
@@ -508,7 +454,7 @@ impl GitManager {
                     } else if let Some(free_idx) = lanes.iter().position(|s| s.is_none()) {
                         lanes[free_idx] = Some(p2);
                         has_merge_from = free_idx as i32;
-                    } else if lanes.len() < 5 {
+                    } else {
                         let new_idx = lanes.len() as i32;
                         lanes.push(Some(p2));
                         has_merge_from = new_idx;
@@ -535,11 +481,11 @@ impl GitManager {
                 ref_badge,
                 is_head,
                 is_merge,
-                col,
+                col: col.min(4),
                 color_idx,
                 tracks_mask,
-                has_fork_to,
-                has_merge_from,
+                has_fork_to: has_fork_to.min(4),
+                has_merge_from: has_merge_from.min(4),
                 diff_stat: String::new(),
                 diff_preview: String::new(),
                 branches_count,
@@ -547,77 +493,37 @@ impl GitManager {
             });
         }
 
-        // Fetch diff stat and preview for the top 15 commits so they are immediately available
-        for node in nodes.iter_mut().take(15) {
-            if let Ok(show_out) = Command::new("git")
-                .arg("-C")
-                .arg(repo_path)
-                .args(["show", "--stat", "--format=", "-n", "1", &node.sha])
-                .output()
-                .await
-            {
-                if show_out.status.success() {
-                    let stat_str = String::from_utf8_lossy(&show_out.stdout);
-                    if let Some(summary) = stat_str.lines().filter(|l| !l.trim().is_empty()).last() {
-                        node.diff_stat = summary.trim().to_string();
-                    }
-                }
-            }
-
-            if let Ok(diff_out) = Command::new("git")
-                .arg("-C")
-                .arg(repo_path)
-                .args(["show", "--format=", "-n", "1", "--stat", "--patch", &node.sha])
-                .output()
-                .await
-            {
-                if diff_out.status.success() {
-                    let diff_str = String::from_utf8_lossy(&diff_out.stdout);
-                    let preview = if diff_str.len() > 3000 {
-                        format!("{}…\n[truncated]", &diff_str[..3000])
-                    } else {
-                        diff_str.to_string()
-                    };
-                    node.diff_preview = preview;
-                }
-            }
-        }
-
         Ok(nodes)
     }
 
+    /// Summary line and patch for one commit.
     pub async fn get_commit_diff(repo_path: &Path, sha: &str) -> Result<(String, String)> {
-        let stat_out = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .args(["show", "--stat", "--format=", "-n", "1", sha])
-            .output()
-            .await?;
-        let stat = if stat_out.status.success() {
-            let s = String::from_utf8_lossy(&stat_out.stdout);
-            s.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").trim().to_string()
-        } else {
-            String::new()
-        };
-
-        let diff_out = Command::new("git")
-            .arg("-C")
-            .arg(repo_path)
-            .args(["show", "--format=", "-n", "1", "--stat", "--patch", sha])
-            .output()
-            .await?;
-        let diff = if diff_out.status.success() {
-            let d = String::from_utf8_lossy(&diff_out.stdout);
-            if d.len() > 3000 {
-                format!("{}…\n[truncated]", &d[..3000])
-            } else {
-                d.to_string()
-            }
-        } else {
-            "No diff available".to_string()
-        };
-
-        Ok((stat, diff))
+        if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(TetherError::Validation("Invalid commit id".into()));
+        }
+        let stat = run(
+            repo_path,
+            &[
+                "show",
+                "--diff-merges=first-parent",
+                "--stat",
+                "--format=",
+                sha,
+            ],
+        )
+        .await?;
+        let patch = run(
+            repo_path,
+            &[
+                "show",
+                "--diff-merges=first-parent",
+                "--format=",
+                "--patch",
+                sha,
+            ],
+        )
+        .await?;
+        Ok((last_line(&stat), truncate_chars(&patch, 60_000)))
     }
 }
 

@@ -88,6 +88,10 @@ async fn test_git_worktree_lifecycle_and_diff() {
         .await
         .unwrap();
     assert!(first_revision.contains("Added line"));
+    assert_eq!(
+        GitManager::git_dir(&next).await.unwrap(),
+        repo_path.canonicalize().unwrap().join(".git")
+    );
     tokio::fs::write(
         next.join("file.txt"),
         format!("{first_revision}Follow-up edit\n"),
@@ -109,4 +113,54 @@ async fn test_git_worktree_lifecycle_and_diff() {
         .await
         .expect("remove worktree");
     assert!(!worktree_path.exists());
+}
+
+#[tokio::test]
+async fn hooks_edited_by_an_agent_never_run_on_the_host() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "core.hooksPath", ".husky"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a | b"]);
+    let work = dir.path().join("work");
+    GitManager::create_worktree(&repo, &work, "tether/x", "main")
+        .await
+        .unwrap();
+    let marker = dir.path().join("hook-ran");
+    std::fs::create_dir(work.join(".husky")).unwrap();
+    for hook in ["pre-commit", "commit-msg", "post-commit"] {
+        let path = work.join(".husky").join(hook);
+        std::fs::write(&path, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    GitManager::commit_changes(&work, "edit").await.unwrap();
+    assert!(!marker.exists());
+
+    let graph = GitManager::get_visual_git_graph(&repo, 10).await.unwrap();
+    assert_eq!(graph.len(), 2);
+    assert_eq!(graph[1].message, "a | b");
+    let (branches, _) = GitManager::get_branches_and_graph(&repo, "main")
+        .await
+        .unwrap();
+    assert_eq!(branches.len(), 2);
+    assert!(branches.iter().any(|b| b.diff_summary.contains("3 files")));
+    let (stat, patch) = GitManager::get_commit_diff(&repo, &graph[0].sha)
+        .await
+        .unwrap();
+    assert!(stat.contains("3 files") && patch.contains(".husky/pre-commit"));
+    assert!(GitManager::get_commit_diff(&repo, "--output=x")
+        .await
+        .is_err());
 }

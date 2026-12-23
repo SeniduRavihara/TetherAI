@@ -1,0 +1,21 @@
+[package]
+name = "tether-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tether-core = { workspace = true }
+tether-agy = { workspace = true }
+tether-git = { workspace = true }
+tether-sandbox = { workspace = true }
+tether-preview = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+toml = { workspace = true }

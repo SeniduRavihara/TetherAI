@@ -48,6 +48,8 @@ pub struct RunRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub timeout_secs: u64,
+    /// Stops the run once its completed steps have used this many tokens.
+    pub max_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone)]

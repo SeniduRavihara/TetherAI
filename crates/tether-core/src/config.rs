@@ -2,9 +2,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/root"), PathBuf::from)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceConfig {
     pub id: String,
+    /// Firebase user allowed to control this machine. Remote jobs are off while it is empty.
+    #[serde(default)]
     pub owner_uid: String,
 }
 
@@ -35,7 +41,7 @@ pub struct AgyConfig {
 }
 
 fn default_agy_bin() -> PathBuf {
-    PathBuf::from("/home/senu/.local/bin/agy")
+    crate::config::home().join(".local/bin/agy")
 }
 
 fn default_effort() -> String {
@@ -111,6 +117,11 @@ pub struct PreviewConfig {
     pub ttl_min: u64,
     #[serde(default = "default_true")]
     pub tailscale: bool,
+    /// Publish previews through a temporary Cloudflare address.
+    #[serde(default = "default_true")]
+    pub tunnel: bool,
+    #[serde(default = "default_true")]
+    pub screenshots: bool,
     #[serde(default = "default_chrome_bin")]
     pub chromium_bin: PathBuf,
 }
@@ -162,6 +173,24 @@ fn default_timeout_min() -> u64 {
     25
 }
 
+impl ProjectConfig {
+    /// A project with default settings.
+    pub fn at(repo: PathBuf) -> Self {
+        Self {
+            repo,
+            base_branch: default_base_branch(),
+            toolchain_binds: vec![],
+            install_cmd: None,
+            dev_cmd: None,
+            healthcheck_url: None,
+            screenshot_paths: vec![],
+            memory_max: default_memory_max(),
+            timeout_min: default_timeout_min(),
+            env_template: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub device: DeviceConfig,
@@ -178,20 +207,38 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    pub fn default_path() -> PathBuf {
+        home().join(".config/tether/config.toml")
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, crate::error::TetherError> {
+        use crate::error::TetherError::Config;
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Config(format!("Cannot read {}: {e}", path.display())))?;
+        toml::from_str(&text).map_err(|e| Config(format!("Invalid {}: {e}", path.display())))
+    }
+
     pub fn load_default() -> Result<Self, crate::error::TetherError> {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/senu".into());
-        let default_config_path = PathBuf::from(&home).join(".config/tether/config.toml");
-        if default_config_path.exists() {
-            let content = std::fs::read_to_string(&default_config_path)
-                .map_err(|e| crate::error::TetherError::Config(format!("Failed to read config: {e}")))?;
-            let config: AppConfig = toml::from_str(&content)
-                .map_err(|e| crate::error::TetherError::Config(format!("Failed to parse config: {e}")))?;
-            return Ok(config);
-        }
-        Err(crate::error::TetherError::Config(format!(
-            "Config file not found at {}",
-            default_config_path.display()
-        )))
+        Self::load(&Self::default_path())
+    }
+
+    /// Project names without the second spelling of the same repository ("a-lk" and "a.lk").
+    pub fn project_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .projects
+            .keys()
+            .filter(|name| {
+                let dotted = name.replace('-', ".");
+                dotted == **name
+                    || self
+                        .projects
+                        .get(&dotted)
+                        .is_none_or(|p| p.repo != self.projects[*name].repo)
+            })
+            .cloned()
+            .collect();
+        names.sort();
+        names
     }
 
     pub fn get_project(&self, name: &str) -> Option<&ProjectConfig> {
@@ -240,6 +287,8 @@ impl Default for PreviewConfig {
             enabled: true,
             ttl_min: default_ttl_min(),
             tailscale: true,
+            tunnel: true,
+            screenshots: true,
             chromium_bin: default_chrome_bin(),
         }
     }
@@ -248,6 +297,31 @@ impl Default for PreviewConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_spellings_of_a_project_are_listed_once() {
+        let config: AppConfig = toml::from_str(
+            r#"
+            [device]
+            id = "laptop"
+            [firebase]
+            project_id = "p"
+            service_account_key = "/k"
+            [sandbox]
+            jobs_dir = "/tmp/jobs"
+            [projects.test-repo]
+            repo = "/a"
+            [projects.shop-lk]
+            repo = "/b"
+            [projects."shop.lk"]
+            repo = "/b"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.project_names(), ["shop.lk", "test-repo"]);
+        assert!(config.device.owner_uid.is_empty());
+        assert!(config.get_project("shop-lk").is_some());
+    }
 
     #[test]
     fn test_app_config_defaults() {

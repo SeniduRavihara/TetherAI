@@ -1,69 +1,77 @@
+//! Runs against the Firestore emulator only, never the live project:
+//! `firebase emulators:exec --only firestore --project demo-tether "cargo test -p tether-firebase"`
 use serde_json::json;
-use std::path::PathBuf;
-use tether_firebase::FirebaseClient;
+use tether_core::job::{Job, JobStatus, LogEvent, LogKind};
+use tether_firebase::{value::encode_fields, FirebaseClient};
 
 #[tokio::test]
-async fn test_live_firebase_heartbeat() {
-    let key_path = PathBuf::from("/home/senu/.config/tether/service-account.json");
-    if !key_path.exists() {
-        eprintln!("Skipping live test: service-account.json not found");
+async fn a_job_travels_through_firestore() {
+    let Ok(host) = std::env::var("FIRESTORE_EMULATOR_HOST") else {
+        eprintln!("Skipping: the Firestore emulator is not running");
         return;
+    };
+    let client = FirebaseClient::new("demo-tether", "/none".as_ref()).unwrap();
+    let base = format!("http://{host}/v1/projects/demo-tether/databases/(default)/documents");
+    let http = reqwest::Client::new();
+    for (id, owner) in [("mine", "me"), ("theirs", "stranger")] {
+        let doc = json!({
+            "ownerUid": owner, "deviceId": "laptop", "projectId": "app", "prompt": "Fix it",
+            "status": "queued", "createdAt": "2026-01-01T00:00:00Z", "cancelRequested": false,
+            "options": { "effort": "high", "threadId": id, "turn": 1, "conversationId": "steal", "base": "x" }
+        });
+        let body = json!({ "fields": encode_fields(doc.as_object().unwrap()) });
+        let sent = http
+            .patch(format!("{base}/jobs/{id}"))
+            .bearer_auth("owner")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let ok = sent.status().is_success();
+        assert!(ok, "{}", sent.text().await.unwrap());
     }
+    assert!(client.queued_jobs("laptop", "").await.unwrap().is_empty());
+    let jobs: Vec<Job> = client.queued_jobs("laptop", "me").await.unwrap();
+    assert_eq!(jobs.len(), 1, "a stranger's job must never be returned");
+    let mut job = jobs.into_iter().next().unwrap();
+    assert_eq!((job.id.as_str(), job.options.turn), ("mine", 1));
+    assert_eq!(job.options.effort.as_deref(), Some("high"));
+    assert!(job.options.conversation_id.is_none() && job.options.base.is_none());
 
-    let client = FirebaseClient::new("tetherai-d4dfd".into(), &key_path).expect("initialize client");
-
-    // 1. Verify token retrieval
-    let token = client.get_token().await.expect("get GCP OAuth token");
-    assert!(!token.is_empty(), "OAuth token should not be empty");
-
-    // 2. Send heartbeat
-    let res = client
-        .send_heartbeat(
-            "fedora-workstation",
-            "online",
-            "0.1.0",
-            "1.5.11",
-            &["test-repo".into(), "srilankabusiness.lk".into(), "construction.lk".into()],
-        )
-        .await;
-
-    assert!(res.is_ok(), "Heartbeat to Firestore should succeed: {:?}", res);
-}
-
-#[tokio::test]
-async fn test_live_dispatch_sample_job() {
-    let key_path = PathBuf::from("/home/senu/.config/tether/service-account.json");
-    if !key_path.exists() { return; }
-
-    let client = FirebaseClient::new("tetherai-d4dfd".into(), &key_path).expect("client");
-    let token = client.get_token().await.expect("token");
-
-    let job_id = uuid::Uuid::new_v4().to_string();
-    let url = format!(
-        "https://firestore.googleapis.com/v1/projects/tetherai-d4dfd/databases/(default)/documents/jobs/{}",
-        job_id
-    );
-
-    let doc = json!({
-        "fields": {
-            "ownerUid": { "stringValue": "test-owner" },
-            "deviceId": { "stringValue": "fedora-workstation" },
-            "projectId": { "stringValue": "test-repo" },
-            "prompt": { "stringValue": "In index.html, add a footer element with 'Powered by Tether Remote Relay'" },
-            "status": { "stringValue": "queued" },
-            "createdAt": { "timestampValue": chrono::Utc::now().to_rfc3339() },
-            "cancelRequested": { "booleanValue": false }
-        }
-    });
-
-    let resp = reqwest::Client::new()
-        .patch(&url)
-        .header("Authorization", format!("Bearer {token}"))
-        .json(&doc)
+    assert!(client.claim_job("mine").await.unwrap());
+    assert!(!client.claim_job("mine").await.unwrap());
+    job.status = JobStatus::AwaitingApproval;
+    job.preview_url = Some("https://x.test".into());
+    client.write_job(&job).await.unwrap();
+    job.preview_url = None;
+    client.write_job(&job).await.unwrap();
+    let event = LogEvent {
+        seq: 1,
+        ts: chrono::Utc::now(),
+        kind: LogKind::Text,
+        text: "hi".into(),
+        tool_name: None,
+    };
+    client.append_log("mine", &event).await.unwrap();
+    let stored: serde_json::Value = http
+        .get(format!("{base}/jobs/mine"))
+        .bearer_auth("owner")
         .send()
         .await
-        .expect("send job");
-
-    assert!(resp.status().is_success(), "Failed to create sample job: {:?}", resp.text().await);
-    println!("Dispatched test job: {}", job_id);
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        stored["fields"]["status"]["stringValue"],
+        "awaiting_approval"
+    );
+    assert!(stored["fields"].get("previewUrl").is_none());
+    assert_eq!(stored["fields"]["prompt"]["stringValue"], "Fix it");
+    assert_eq!(client.decision("mine").await.unwrap(), Default::default());
+    client.notify("me", "Done", "Fixed", "mine").await.unwrap();
+    client
+        .send_heartbeat("laptop", "me", "online", "1.0", &["app".into()])
+        .await
+        .unwrap();
 }

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tether
+Comment=Send coding tasks to a sandboxed agent
+Exec=tether-ui
+Icon=tether
+Terminal=false
+Categories=Development;

@@ -1,7 +1,6 @@
 # Rust
 target/
 **/*.rs.bk
-Cargo.lock
 
 # Secrets & Local Config
 *.env
@@ -23,6 +22,7 @@ state/
 node_modules/
 .next/
 .next-dev/
+*.tsbuildinfo
 out/
 build/
 dist/
@@ -38,3 +38,6 @@ yarn-error.log*
 *.swo
 *~
 .DS_Store
+
+# Firebase CLI
+.firebase/

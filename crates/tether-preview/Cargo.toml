@@ -1,0 +1,13 @@
+[package]
+name = "tether-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tether-core = { workspace = true }
+tether-sandbox = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tempfile = { workspace = true }
+base64 = { workspace = true }

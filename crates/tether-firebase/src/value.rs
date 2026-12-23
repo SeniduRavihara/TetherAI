@@ -1,40 +1,90 @@
-use serde_json::{json, Value};
+//! Converts between plain JSON and Firestore's typed values.
+use serde_json::{json, Map, Value};
 
-pub fn string_val(s: &str) -> Value {
-    json!({ "stringValue": s })
+const TIMESTAMPS: [&str; 6] = [
+    "createdAt",
+    "startedAt",
+    "finishedAt",
+    "decidedAt",
+    "lastSeen",
+    "ts",
+];
+
+pub fn encode(value: &Value) -> Value {
+    match value {
+        Value::Null => json!({ "nullValue": null }),
+        Value::Bool(b) => json!({ "booleanValue": b }),
+        Value::Number(n) if n.is_f64() => json!({ "doubleValue": n }),
+        Value::Number(n) => json!({ "integerValue": n.to_string() }),
+        Value::String(s) => json!({ "stringValue": s }),
+        Value::Array(items) => {
+            json!({ "arrayValue": { "values": items.iter().map(encode).collect::<Vec<_>>() } })
+        }
+        Value::Object(map) => json!({ "mapValue": { "fields": encode_fields(map) } }),
+    }
 }
 
-pub fn bool_val(b: bool) -> Value {
-    json!({ "booleanValue": b })
+pub fn encode_fields(map: &Map<String, Value>) -> Value {
+    map.iter()
+        .map(|(key, value)| {
+            let encoded = match value {
+                Value::String(s) if TIMESTAMPS.contains(&key.as_str()) => {
+                    json!({ "timestampValue": s })
+                }
+                other => encode(other),
+            };
+            (key.clone(), encoded)
+        })
+        .collect::<Map<_, _>>()
+        .into()
 }
 
-pub fn int_val(i: i64) -> Value {
-    json!({ "integerValue": i.to_string() })
+pub fn decode(value: &Value) -> Value {
+    let Some((kind, inner)) = value.as_object().and_then(|o| o.iter().next()) else {
+        return Value::Null;
+    };
+    match kind.as_str() {
+        "integerValue" => inner
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .map_or(Value::Null, Value::from),
+        "arrayValue" => inner["values"]
+            .as_array()
+            .map(|items| items.iter().map(decode).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into(),
+        "mapValue" => decode_fields(&inner["fields"]),
+        "nullValue" => Value::Null,
+        _ => inner.clone(),
+    }
 }
 
-pub fn timestamp_now() -> Value {
-    let now = chrono::Utc::now().to_rfc3339();
-    json!({ "timestampValue": now })
+pub fn decode_fields(fields: &Value) -> Value {
+    fields
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.clone(), decode(value)))
+        .collect::<Map<_, _>>()
+        .into()
 }
 
-pub fn array_val(values: Vec<Value>) -> Value {
-    json!({ "arrayValue": { "values": values } })
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn map_val(fields: serde_json::Map<String, Value>) -> Value {
-    json!({ "mapValue": { "fields": fields } })
-}
-
-pub fn extract_string(val: &Value) -> Option<String> {
-    val.get("stringValue")?.as_str().map(|s| s.to_string())
-}
-
-pub fn extract_bool(val: &Value) -> Option<bool> {
-    val.get("booleanValue")?.as_bool()
-}
-
-pub fn extract_int(val: &Value) -> Option<i64> {
-    val.get("integerValue")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<i64>().ok())
+    #[test]
+    fn values_survive_a_round_trip() {
+        let plain = json!({
+            "prompt": "සිංහල", "turn": 2, "ok": true, "createdAt": "2026-01-01T00:00:00Z",
+            "options": { "tags": ["a", 1], "none": null, "ratio": 0.5 }
+        });
+        let encoded = encode_fields(plain.as_object().unwrap());
+        assert_eq!(
+            encoded["createdAt"]["timestampValue"],
+            "2026-01-01T00:00:00Z"
+        );
+        assert_eq!(encoded["turn"]["integerValue"], "2");
+        assert_eq!(decode_fields(&encoded), plain);
+    }
 }

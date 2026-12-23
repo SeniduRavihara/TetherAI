@@ -19,6 +19,14 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
+    /// The name used in Firestore and in the local database.
+    pub fn name(&self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
     pub fn is_terminal(&self) -> bool {
         matches!(
             self,
@@ -45,6 +53,12 @@ pub struct JobOptions {
     pub take_screenshot: bool,
     pub thread_id: Option<String>,
     pub parent_job_id: Option<String>,
+    /// Position in the conversation, starting at 1.
+    #[serde(default)]
+    pub turn: u32,
+    /// Branch or commit to start from instead of the project's base branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     #[serde(default = "default_true")]
     pub start_preview: bool,
 }
@@ -62,6 +76,8 @@ impl Default for JobOptions {
             take_screenshot: true,
             thread_id: None,
             parent_job_id: None,
+            turn: 0,
+            base: None,
             start_preview: true,
         }
     }
@@ -109,6 +125,14 @@ pub struct ApprovalState {
     pub decided_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobSource {
+    #[default]
+    Local,
+    Remote,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
@@ -141,8 +165,16 @@ pub struct Job {
     pub diff_stat: Option<DiffStat>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_preview_url: Option<String>,
+    /// How many screenshots were taken. The images are stored separately.
     #[serde(default)]
-    pub screenshots: Vec<Screenshot>,
+    pub screenshot_count: usize,
+    /// True once a later turn can continue from this one.
+    #[serde(default)]
+    pub resumable: bool,
+    #[serde(default)]
+    pub source: JobSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +185,44 @@ pub struct Job {
     pub cancel_requested: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agy_conversation_id: Option<String>,
+}
+
+impl Job {
+    pub fn new(project_id: &str, prompt: &str, options: JobOptions) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            owner_uid: String::new(),
+            device_id: String::new(),
+            project_id: project_id.into(),
+            prompt: prompt.into(),
+            options,
+            status: JobStatus::Queued,
+            created_at: Utc::now(),
+            started_at: None,
+            finished_at: None,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            head_commit: None,
+            summary: None,
+            diff_stat: None,
+            preview_url: None,
+            local_preview_url: None,
+            screenshot_count: 0,
+            resumable: false,
+            source: JobSource::Local,
+            usage: None,
+            error: None,
+            approval: None,
+            cancel_requested: false,
+            agy_conversation_id: None,
+        }
+    }
+
+    /// Id shared by every turn of a conversation.
+    pub fn thread_id(&self) -> &str {
+        self.options.thread_id.as_deref().unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,31 +268,9 @@ mod tests {
 
     #[test]
     fn test_job_serialization_roundtrip() {
-        let job = Job {
-            id: "job-123".into(),
-            owner_uid: "uid-456".into(),
-            device_id: "dev-789".into(),
-            project_id: "test-repo".into(),
-            prompt: "Make the navbar sticky".into(),
-            options: JobOptions::default(),
-            status: JobStatus::Queued,
-            created_at: Utc::now(),
-            started_at: None,
-            finished_at: None,
-            branch: Some("tether/job-123".into()),
-            base_branch: Some("main".into()),
-            base_commit: Some("c0ffee".into()),
-            head_commit: None,
-            summary: None,
-            diff_stat: None,
-            preview_url: None,
-            screenshots: vec![],
-            usage: None,
-            error: None,
-            approval: None,
-            cancel_requested: false,
-            agy_conversation_id: None,
-        };
+        let mut job = Job::new("test-repo", "Make the navbar sticky", JobOptions::default());
+        job.id = "job-123".into();
+        job.owner_uid = "uid-456".into();
 
         let json = serde_json::to_string(&job).expect("serialize job");
         assert!(json.contains("\"ownerUid\":\"uid-456\""));
@@ -231,6 +279,7 @@ mod tests {
         let deserialized: Job = serde_json::from_str(&json).expect("deserialize job");
         assert_eq!(deserialized.id, "job-123");
         assert_eq!(deserialized.status, JobStatus::Queued);
+        assert_eq!(JobStatus::SucceededNoPush.name(), "succeeded_no_push");
         assert_eq!(deserialized.options.effort.as_deref(), Some("medium"));
     }
 

@@ -72,16 +72,33 @@ impl AgyRunner {
 
     pub async fn run_with_command(
         &self,
+        cmd: Command,
+        req: RunRequest,
+        event_tx: mpsc::Sender<AgentEvent>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutcome> {
+        // The agent has its own time limit; this one still applies if it hangs.
+        let secs = req.timeout_secs;
+        let limit = std::time::Duration::from_secs(secs);
+        match tokio::time::timeout(limit, self.drive(cmd, req, event_tx, cancel)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(TetherError::Timeout(secs)),
+        }
+    }
+
+    async fn drive(
+        &self,
         mut cmd: Command,
         req: RunRequest,
         event_tx: mpsc::Sender<AgentEvent>,
         cancel: CancellationToken,
     ) -> Result<RunOutcome> {
-        info!("Spawning agent command: {:?}", cmd);
+        info!("Starting agent in {:?}", req.working_dir);
 
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| TetherError::Agent(format!("Failed to spawn agent: {e}")))?;
 
@@ -102,6 +119,8 @@ impl AgyRunner {
         let mut final_response = String::new();
         let mut final_usage = None;
         let mut auth_required = false;
+        let mut tokens = 0u64;
+        let mut stderr_open = true;
 
         loop {
             tokio::select! {
@@ -127,6 +146,15 @@ impl AgyRunner {
                                     AgentEvent::AuthRequired => {
                                         auth_required = true;
                                     }
+                                    AgentEvent::StepDone { usage: Some(usage), .. } => {
+                                        tokens += usage.total_tokens;
+                                        if let Some(max) = req.max_tokens.filter(|max| tokens > *max) {
+                                            let _ = child.kill().await;
+                                            return Err(TetherError::Agent(format!(
+                                                "Stopped after using {tokens} tokens (limit {max})"
+                                            )));
+                                        }
+                                    }
                                     _ => {}
                                 }
                                 let _ = event_tx.send(event).await;
@@ -139,7 +167,7 @@ impl AgyRunner {
                         }
                     }
                 }
-                line = stderr_reader.next_line() => {
+                line = stderr_reader.next_line(), if stderr_open => {
                     match line {
                         Ok(Some(l)) => {
                             debug!("agent stderr: {}", l);
@@ -150,8 +178,7 @@ impl AgyRunner {
                                 let _ = event_tx.send(AgentEvent::Notice { message: l }).await;
                             }
                         }
-                        Ok(None) => {}
-                        Err(_) => {}
+                        Ok(None) | Err(_) => stderr_open = false,
                     }
                 }
             }

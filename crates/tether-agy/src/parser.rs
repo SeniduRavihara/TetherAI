@@ -8,13 +8,11 @@ pub fn parse_stream_line(line: &str) -> Option<AgentEvent> {
         return None;
     }
 
-    // Check for plain-text auth notice
-    if trimmed.contains("Authentication required") {
-        return Some(AgentEvent::AuthRequired);
-    }
-
-    // Try parsing as JSON
     let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+        // Only plain text counts: an agent may legitimately write these words in its answer.
+        if trimmed.contains("Authentication required") {
+            return Some(AgentEvent::AuthRequired);
+        }
         return Some(AgentEvent::Notice {
             message: trimmed.to_string(),
         });

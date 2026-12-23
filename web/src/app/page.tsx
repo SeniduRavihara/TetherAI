@@ -1,317 +1,212 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from "react";
-import { auth, db, createJob, JobData } from "@/lib/firebase";
-import { onAuthStateChanged, signInAnonymously, User } from "firebase/auth";
-import { collection, doc, onSnapshot, query, where } from "firebase/firestore";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUp,
   ArrowUpRight,
-  Braces,
-  ChevronDown,
+  Bug,
   Code2,
-  FolderGit2,
-  History,
-  Laptop,
-  Layers,
   ListChecks,
   Menu,
-  MessageSquare,
-  Mic,
-  MicOff,
-  Plus,
-  SlidersHorizontal,
-  X,
+  WifiOff,
 } from "lucide-react";
-import { active, Turn } from "./Turn";
+import {
+  createJob,
+  Device,
+  explain,
+  isActive,
+  isOnline,
+  Job,
+  threadOf,
+} from "@/lib/firebase";
+import { canAskForPush, registerPush } from "@/lib/push";
+import { Composer } from "./Composer";
+import { InstallButton } from "./Install";
+import { Sidebar, Thread } from "./Sidebar";
+import { Turn } from "./Turn";
+import { useNow, useTether, useUser } from "./useTether";
+import { Pairing, SignIn, Splash } from "./Welcome";
 
-const device = "fedora-workstation";
-const starters = [
-  {
-    icon: Code2,
-    title: "Edit interface",
-    text: "Change the page title to ",
-    tone: "lilac",
-  },
+const STARTERS = [
+  { icon: Code2, title: "Change the interface", text: "Change the ", tone: "lilac" },
   {
     icon: ListChecks,
-    title: "Run tests",
-    text: "Run the tests and summarize any failures.",
+    title: "Run the tests",
+    text: "Run the tests and fix any failures.",
     tone: "sage",
   },
-  {
-    icon: Braces,
-    title: "Review code",
-    text: "Review the current changes and suggest improvements.",
-    tone: "sand",
-  },
+  { icon: Bug, title: "Fix a bug", text: "There is a bug: ", tone: "sand" },
 ];
+
 export default function Home() {
-  const [user, setUser] = useState<User | null>(null);
-  const [jobs, setJobs] = useState<JobData[]>([]);
-  const [selected, select] = useState<string | null>(null);
-  const [projects, setProjects] = useState([
-    "test-repo",
-    "srilankabusiness.lk",
-    "construction.lk",
-  ]);
-  const [project, setProject] = useState("test-repo");
-  const [prompt, setPrompt] = useState("");
-  const [effort, setEffort] = useState("medium");
-  const [submitting, setSubmitting] = useState(false);
-  const [menu, setMenu] = useState(false);
-  const [error, setError] = useState("");
-  const input = useRef<HTMLTextAreaElement>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-  const restored = useRef(false);
-  // Voice Typing State
-  const [isListening, setIsListening] = useState(false);
-  const [speechLanguage, setSpeechLanguage] = useState<"en-US" | "si-LK">(
-    "en-US",
-  );
-  const recognitionRef = React.useRef<any>(null);
-
-  const toggleVoiceTyping = () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition ||
-      (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      alert(
-        "Voice speech recognition is not supported in this browser. Please use Google Chrome on your phone or desktop.",
-      );
-      return;
-    }
-
-    if (isListening) {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-      setIsListening(false);
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = speechLanguage;
-
-      const baseText = prompt;
-
-      recognition.onstart = () => {
-        setIsListening(true);
-      };
-
-      recognition.onresult = (event: any) => {
-        let transcript = "";
-        for (let i = 0; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript;
-        }
-
-        const prefix = baseText.trim() ? `${baseText.trim()} ` : "";
-        setPrompt(`${prefix}${transcript.trim()}`);
-      };
-
-      recognition.onerror = (event: any) => {
-        console.warn("Speech recognition error:", event.error);
-        if (event.error !== "no-speech") {
-          setIsListening(false);
-        }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch (err) {
-      console.error("Failed to start speech recognition:", err);
-      setIsListening(false);
-    }
-  };
-
-  useEffect(
-    () =>
-      onAuthStateChanged(auth, (u) => {
-        setUser(u);
-        if (!u)
-          signInAnonymously(auth).catch((e) =>
-            setError("Could not connect to Firebase. " + e.message),
-          );
-      }),
-    [],
-  );
+  const user = useUser();
   useEffect(() => {
-    if (!user) return;
-    const stop = onSnapshot(
-      query(collection(db, "jobs"), where("ownerUid", "==", user.uid)),
-      (snap) => {
-        const rows = snap.docs
-          .map((d) => ({ ...d.data(), id: d.id }) as JobData)
-          .sort(
-            (a, b) =>
-              (b.createdAt?.toMillis() ?? Infinity) -
-              (a.createdAt?.toMillis() ?? Infinity),
-          );
-        setJobs(rows);
-        if (!restored.current) {
-          restored.current = true;
-          const previous = localStorage.getItem("tether.chat." + user.uid);
-          if (rows.some((j) => (j.options?.threadId || j.id) === previous))
-            select(previous);
-        }
-      },
-      (e) => setError(e.message),
-    );
-    const stopDevice = onSnapshot(
-      doc(db, "devices", device),
-      (snap) => {
-        const names = snap.data()?.projects;
-        if (
-          Array.isArray(names) &&
-          names.length &&
-          names.every((n) => typeof n === "string")
-        ) {
-          setProjects(names);
-          setProject((current) =>
-            names.includes(current) ? current : names[0],
-          );
-        }
-      },
-      (e) => setError(e.message),
-    );
-    return () => {
-      stop();
-      stopDevice();
-    };
-  }, [user]);
+    if (process.env.NODE_ENV === "production")
+      navigator.serviceWorker?.register("/sw.js").catch(() => {});
+  }, []);
+  if (user === undefined) return <Splash />;
+  return user ? <Account key={user.uid} uid={user.uid} /> : <SignIn />;
+}
 
-  const threads = new Map<string, JobData[]>();
-  for (const j of jobs) {
-    const id = j.options?.threadId || j.id;
-    if (!threads.has(id)) threads.set(id, []);
-    threads.get(id)!.push(j);
-  }
-  const turns = [...(threads.get(selected || "") || [])].sort(
-    (a, b) => (a.options?.turn || 0) - (b.options?.turn || 0),
+function Account({ uid }: { uid: string }) {
+  const { jobs, devices, error, offline } = useTether(uid);
+  if (devices?.length)
+    return (
+      <Workspace uid={uid} jobs={jobs} devices={devices} syncError={error} />
+    );
+  if (devices || error) return <Pairing uid={uid} error={error} />;
+  return (
+    <Splash>
+      {offline && (
+        <p role="status">
+          You are offline. Tether continues when you are connected again.
+        </p>
+      )}
+    </Splash>
   );
+}
+
+function toThreads(jobs: Job[]): { list: Thread[]; turns: Map<string, Job[]> } {
+  const turns = new Map<string, Job[]>();
+  for (const job of jobs) {
+    const id = threadOf(job);
+    turns.set(id, [job, ...(turns.get(id) ?? [])]);
+  }
+  const list = [...turns].map(([id, items]) => {
+    items.sort((a, b) => (a.options?.turn ?? 0) - (b.options?.turn ?? 0));
+    return {
+      id,
+      title: items[0].prompt,
+      project: items[0].projectId,
+      last: items[items.length - 1],
+    };
+  });
+  return { list, turns };
+}
+
+function Workspace({
+  uid,
+  jobs,
+  devices,
+  syncError,
+}: {
+  uid: string;
+  jobs?: Job[];
+  devices: Device[];
+  syncError: string;
+}) {
+  const now = useNow(1000);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [menu, setMenu] = useState(false);
+  const [prompt, setPrompt] = useState("");
+  const [chosenProject, setChosenProject] = useState("");
+  const [effort, setEffort] = useState("medium");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [askPush, setAskPush] = useState(false);
+  const timeline = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+
+  const { list, turns: byThread } = useMemo(() => toThreads(jobs ?? []), [jobs]);
+  const turns = (selected && byThread.get(selected)) || [];
   const root = turns[0];
   const last = turns[turns.length - 1];
-  const parent = [...turns].reverse().find((j) => j.resumable) || last;
-  const busy = !!last && active(last);
-  const repo = root?.projectId || project;
+  const parent = [...turns].reverse().find((j) => j.resumable);
+  const busy = !!last && isActive(last);
+
+  const device =
+    devices.find((d) => d.id === root?.deviceId) ??
+    [...devices].sort(
+      (a, b) => (b.lastSeen?.toMillis() ?? 0) - (a.lastSeen?.toMillis() ?? 0),
+    )[0];
+  const online = isOnline(device, now);
+  const project =
+    root?.projectId ??
+    (device.projects.includes(chosenProject)
+      ? chosenProject
+      : device.projects[0]);
+
+  // The address holds the open conversation, so Back, reload and notifications work.
   useEffect(() => {
-    scroll.current?.scrollTo({ top: scroll.current.scrollHeight });
-  }, [selected, turns.length, last?.status]);
-  useEffect(() => () => recognitionRef.current?.abort(), []);
-  function openChat(id: string | null) {
-    recognitionRef.current?.abort();
-    restored.current = true;
-    select(id);
+    const read = () => {
+      setSelected(decodeURIComponent(location.hash.slice(1)) || null);
+      setMenu(false);
+      setError("");
+      pinned.current = true;
+    };
+    read();
+    setChosenProject(localStorage.getItem("tether.project") ?? "");
+    addEventListener("hashchange", read);
+    return () => removeEventListener("hashchange", read);
+  }, []);
+  const open = (id: string | null) => {
+    if (id !== selected) location.hash = id ? encodeURIComponent(id) : "";
     setMenu(false);
+  };
+
+  useEffect(() => {
+    if ("Notification" in window && Notification.permission === "granted")
+      registerPush(uid).catch(() => {});
+    else canAskForPush().then(setAskPush);
+  }, [uid]);
+
+  // Follow new output unless the reader has scrolled up.
+  useEffect(() => {
+    const box = timeline.current;
+    if (!box?.firstElementChild) return;
+    const follow = () => {
+      if (pinned.current) box.scrollTop = box.scrollHeight;
+    };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(box.firstElementChild);
+    return () => observer.disconnect();
+  }, [selected]);
+
+  async function send(text: string) {
+    setSending(true);
     setError("");
-    setPrompt("");
-    if (user) localStorage.setItem("tether.chat." + user.uid, id || "");
-  }
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    if (
-      !prompt.trim() ||
-      !user ||
-      submitting ||
-      busy ||
-      (selected && !root)
-    )
-      return;
-    recognitionRef.current?.stop();
-    setSubmitting(true);
-    setError("");
+    pinned.current = true;
     try {
       const id = await createJob(
-        user.uid,
-        root?.deviceId || device,
-        repo,
-        prompt.trim(),
+        { ownerUid: uid, deviceId: device.id, projectId: project, prompt: text },
         {
           effort,
-          turn: (last?.options?.turn || 0) + 1,
-          ...(selected
-            ? { threadId: selected, parentJobId: (parent || last)?.id }
-            : {}),
+          turn: (last?.options?.turn ?? 0) + 1,
+          ...(selected && root ? { threadId: selected } : {}),
+          ...(parent ? { parentJobId: parent.id } : {}),
         },
       );
-      openChat(selected || id);
+      setPrompt("");
+      open(id);
     } catch (e) {
-      setError((e as Error).message);
+      setError(explain(e));
     } finally {
-      setSubmitting(false);
+      setSending(false);
     }
   }
 
+  const missing = !!selected && !!jobs && !root;
+  const problem = error || syncError;
   return (
     <main className="studio">
-      {menu && (
-        <button
-          className="scrim"
-          aria-label="Close history"
-          onClick={() => setMenu(false)}
-        />
-      )}
-      <aside className={menu ? "sidebar opened" : "sidebar"}>
-        <div className="brand">
-          <img className="brand-mark" src="/icon.svg" alt="" width="40" height="38" />
-          Tether<span>AI</span>
-          <button
-            className="mobile-close"
-            aria-label="Close history"
-            onClick={() => setMenu(false)}
-          >
-            <X size={18} />
-          </button>
-        </div>
-        <button
-          className="new-chat"
-          disabled={submitting}
-          onClick={() => openChat(null)}
-        >
-          <Plus size={17} />
-          New conversation
-        </button>
-        <div className="rail-label">
-          <History size={14} />
-          History
-        </div>
-        <div className="history">
-          {!threads.size && <p>Your conversations will appear here.</p>}
-          {[...threads].map(([id, items]) => {
-            const first =
-              items.find((j) => j.id === id) || items[items.length - 1];
-            return (
-              <button
-                disabled={submitting}
-                className={id === selected ? "current" : ""}
-                key={id}
-                onClick={() => openChat(id)}
-              >
-                <MessageSquare size={15} />
-                <span>
-                  <strong>{first.prompt}</strong>
-                  <small>{first.projectId}</small>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="machine">
-          <Laptop size={20} />
-          <span>
-            <small>Execution host</small>
-            {root?.deviceId || device}
-          </span>
-        </div>
-      </aside>
+      <Sidebar
+        open={menu}
+        close={() => setMenu(false)}
+        threads={list}
+        selected={selected}
+        select={open}
+        device={device}
+        online={online}
+        now={now}
+        askPush={
+          askPush
+            ? () => {
+                setAskPush(false);
+                registerPush(uid).catch((e) => setError(explain(e)));
+              }
+            : undefined
+        }
+      />
       <section className="chat">
         <header>
           <button
@@ -321,33 +216,52 @@ export default function Home() {
           >
             <Menu size={20} />
           </button>
-          <Layers size={17} />
-          <span>Workspace</span>
-          <i>/</i>
-          <strong>{root ? root.prompt : "New conversation"}</strong>
+          <strong>{root?.prompt ?? "New conversation"}</strong>
+          <span className="presence">
+            <i className={`dot ${online ? "ok" : "off"}`} />
+            {online ? "Online" : "Offline"}
+          </span>
         </header>
-        <div className="timeline" ref={scroll}>
+        <div
+          className="timeline"
+          ref={timeline}
+          onScroll={(e) => {
+            const box = e.currentTarget;
+            pinned.current =
+              box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+          }}
+        >
           <div className="reading">
-            {root ? (
-              turns.map((j) => <Turn key={j.id} job={j} />)
-            ) : (
+            {turns.map((job) => (
+              <Turn
+                key={job.id}
+                job={job}
+                now={now}
+                online={online}
+                retry={
+                  job === last &&
+                  ["failed", "timed_out", "canceled", "rejected"].includes(
+                    job.status,
+                  )
+                    ? () => send(job.prompt)
+                    : undefined
+                }
+              />
+            ))}
+            {selected && !jobs && <p role="status">Loading conversation…</p>}
+            {missing && <p>This conversation is no longer available.</p>}
+            {!selected && (
               <div className="welcome">
-                <div className="illustration" aria-hidden="true">
-                  <img src="/icon.svg" alt="" width="160" height="150" />
-                </div>
+                <img src="/icon.svg" alt="" width="132" height="124" />
                 <h1>What are we building?</h1>
-                <p>
-                  Choose a project and describe your first change.
-                  <br />
-                  Follow up here as the code takes shape.
-                </p>
+                <p>Describe a change. Your computer makes it and shows you.</p>
                 <div className="starters">
-                  {starters.map(({ icon: Icon, title, text, tone }) => (
+                  {STARTERS.map(({ icon: Icon, title, text, tone }) => (
                     <button
                       key={title}
                       onClick={() => {
                         setPrompt(text);
-                        input.current?.focus();
+                        document.querySelector("textarea")?.focus();
                       }}
                     >
                       <span className={tone}>
@@ -358,115 +272,61 @@ export default function Home() {
                     </button>
                   ))}
                 </div>
+                <InstallButton className="quiet install" />
               </div>
             )}
           </div>
         </div>
-        <div className="compose-wrap">
-          <div className="reading">
-            {error && (
-              <p className="error" role="alert">
-                {error}
-              </p>
-            )}
-            {last && !busy && parent && parent.id !== last.id && (
-              <p className="resume-note">
-                Your next edit will use the last saved code revision.
-              </p>
-            )}
-            <form onSubmit={submit} className="composer">
-                <div className="repo">
-                  <FolderGit2 size={15} />
-                  {root ? (
-                    repo
-                  ) : (
-                    <select
-                      aria-label="Project"
-                      value={project}
-                      onChange={(e) => setProject(e.target.value)}
-                    >
-                      {projects.map((p) => (
-                        <option key={p}>{p}</option>
-                      ))}
-                    </select>
-                  )}
-                  {!root && <ChevronDown size={13} />}
-                </div>
-                <textarea
-                  ref={input}
-                  aria-label="Message to Tether"
+        {!missing && (
+          <div className="compose-wrap">
+            <div className="reading">
+              {problem && (
+                <p className="error" role="alert">
+                  {problem}
+                </p>
+              )}
+              {!online && (
+                <p className="offline">
+                  <WifiOff size={14} />
+                  {device.id} is offline. Tasks you send will start when it
+                  reconnects.
+                </p>
+              )}
+              {project ? (
+                <Composer
+                  prompt={prompt}
+                  setPrompt={setPrompt}
+                  projects={device.projects}
+                  project={project}
+                  setProject={
+                    root
+                      ? undefined
+                      : (name) => {
+                          setChosenProject(name);
+                          localStorage.setItem("tether.project", name);
+                        }
+                  }
+                  effort={effort}
+                  setEffort={setEffort}
                   placeholder={
                     busy
-                      ? "Draft your next edit while Tether works…"
+                      ? "Write your next message while Tether works…"
                       : root
                         ? "Ask for another change…"
                         : "Describe a change to your code…"
                   }
-                  value={prompt}
-                  maxLength={4000}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing &&
-                      !window.matchMedia("(pointer: coarse)").matches
-                    ) {
-                      e.preventDefault();
-                      e.currentTarget.form?.requestSubmit();
-                    }
-                  }}
+                  disabled={sending || busy || (!!selected && !root)}
+                  submit={() => send(prompt.trim())}
                 />
-                <div className="toolbar">
-                  <label>
-                    <SlidersHorizontal size={14} />
-                    <select
-                      aria-label="Thinking effort"
-                      value={effort}
-                      onChange={(e) => setEffort(e.target.value)}
-                    >
-                      {["low", "medium", "high"].map((v) => (
-                        <option key={v} value={v}>
-                          {v[0].toUpperCase() + v.slice(1)} effort
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div>
-                    <button
-                      type="button"
-                      aria-label="Switch voice language"
-                      onClick={() =>
-                        setSpeechLanguage(
-                          speechLanguage === "en-US" ? "si-LK" : "en-US",
-                        )
-                      }
-                    >
-                      {speechLanguage === "en-US" ? "EN" : "SI"}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={
-                        isListening ? "Stop recording" : "Dictate message"
-                      }
-                      aria-pressed={isListening}
-                      onClick={toggleVoiceTyping}
-                    >
-                      {isListening ? <MicOff size={17} /> : <Mic size={17} />}
-                    </button>
-                    <button
-                      type="submit"
-                      className="send"
-                      aria-label="Send message"
-                      disabled={!user || !prompt.trim() || submitting || busy}
-                    >
-                      <ArrowUp size={18} />
-                    </button>
-                  </div>
-                </div>
-              </form>
+              ) : (
+                <p className="offline">
+                  Add a project to ~/.config/tether/config.toml on {device.id},
+                  then restart Tether.
+                </p>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </section>
     </main>
   );

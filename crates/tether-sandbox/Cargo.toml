@@ -9,6 +9,8 @@ tether-core = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 thiserror = { workspace = true }
+uuid = { workspace = true }
+nix = { workspace = true, features = ["user"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
